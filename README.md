@@ -4,7 +4,7 @@ Internal apps for Serenity Hills Life Center.
 
 ## Scribe (session notes)
 
-`scribe/` — record a session with consent, transcribe it, get an AI-drafted progress note (Peer, DAP, SOAP, BIRP, GIRP), edit and sign. Risk-flag alerts, supervisor review, addenda, full audit log. Setup and compliance gates: `docs/scribe-deployment.md`. Staff SOP: `docs/SOP-ai-scribe.md`. Run locally: `cd scribe && npm ci && npm run dev` (test mode, http://localhost:3001).
+`scribe/` — record a session with consent, transcribe it, get an AI-drafted progress note worded for payer review (Peer Recovery Support, DAP, SOAP, BIRP, GIRP) with ICD-10 codes, service code and units, ASAM dimensions and a payer documentation checklist. Risk-flag alerts, supervisor review, addenda, integrity codes, automatic logoff, full audit log. HIPAA map: `docs/HIPAA-safeguards-scribe.md`. Setup and compliance gates: `docs/scribe-deployment.md`. Staff SOP: `docs/SOP-ai-scribe.md`. Run locally: `cd scribe && npm ci && npm run dev` (test mode, http://localhost:3001).
 
 ## Peer Time & Mileage Tracker
 

@@ -3,6 +3,12 @@ const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
 
+const NOTE_COLUMNS = {
+  start_time: 'TEXT', end_time: 'TEXT', place: 'TEXT', plan_goal: 'TEXT',
+  service_code: 'TEXT', units: 'INTEGER', dx_codes: 'TEXT', z_suggestions: 'TEXT', asam: 'TEXT',
+  content_hash: 'TEXT',
+};
+
 function open(dataDir) {
   fs.mkdirSync(dataDir, { recursive: true });
   const db = new Database(path.join(dataDir, 'scribe.db'));
@@ -55,6 +61,8 @@ function open(dataDir) {
       detail TEXT
     );
   `);
+  const have = new Set(db.prepare('PRAGMA table_info(notes)').all().map((c) => c.name));
+  for (const [col, type] of Object.entries(NOTE_COLUMNS)) if (!have.has(col)) db.exec(`ALTER TABLE notes ADD COLUMN ${col} ${type}`);
   return db;
 }
 

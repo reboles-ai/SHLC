@@ -8,6 +8,8 @@ const { createApp } = require('../server');
 const { scan } = require('../src/safety');
 const { formatAzure } = require('../src/transcribe');
 const { schemaFor } = require('../src/draft');
+const { serviceFor } = require('../src/codes');
+const { noteHash } = require('../src/checks');
 
 test('keyword safety net catches risk statements', () => {
   const f = scan("Speaker 2: I don't want to be here anymore. Speaker 1: Okay.\nSpeaker 2: I relapsed Friday.");
@@ -20,8 +22,16 @@ test('Azure phrases become speaker lines', () => {
 });
 test('draft schema requires every template section', () => {
   const s = schemaFor('soap');
-  assert.deepEqual(s.properties.sections.required, ['subjective', 'objective', 'assessment', 'plan']);
+  assert.deepEqual(s.properties.sections.required, ['subjective', 'objective', 'assessment', 'necessity', 'plan']);
+  assert.ok(!s.properties.z_codes.items.properties.code.enum.some((c) => c.startsWith('F')), 'AI can only suggest Z codes');
   assert.equal(s.additionalProperties, false);
+});
+
+test('service units follow the 8-minute rule; psychotherapy code picked by time', () => {
+  assert.deepEqual(serviceFor('H0038', 25), { code: 'H0038', units: 2 });
+  assert.deepEqual(serviceFor('H0038', 7), { code: 'H0038', units: 0 });
+  assert.equal(serviceFor('TIME', 45).code, '90834');
+  assert.equal(serviceFor('TIME', 60).code, '90837');
 });
 
 let server, base, dir;
@@ -29,7 +39,7 @@ const as = (user) => async (url, body) => {
   const res = await fetch(base + url, {
     method: body ? 'POST' : 'GET', redirect: 'manual',
     headers: { 'x-dev-user': user, ...(body ? { 'content-type': 'application/x-www-form-urlencoded', origin: base } : {}) },
-    body: body ? new URLSearchParams(body) : undefined,
+    body: body ? new URLSearchParams(Object.entries(body).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => [k, x]) : [[k, v]]))) : undefined,
   });
   return { status: res.status, text: await res.text(), res };
 };
@@ -50,7 +60,8 @@ test('full flow: consent, record, draft, sign, lock, review', async () => {
   await admin('/admin/staff', { email: 'erica@x.org', name: 'Erica Test', role: 'staff' });
   assert.equal((await peer('/review')).status, 403, 'staff cannot open review');
 
-  const form = { resident_ref: 'R-12', session_type: 'Peer support - individual', template: 'peer', session_date: '2026-12-09', consent: '1' };
+  const form = { resident_ref: 'R-12', session_type: 'Peer recovery support - individual', template: 'peer', session_date: '2026-12-09',
+    start_time: '14:00', place: '55', plan_goal: 'Goal 2: relapse prevention plan', consent: '1' };
   assert.equal((await peer('/notes', { ...form, resident_ref: 'John Smith' })).status, 400, 'names are rejected');
   assert.equal((await peer('/notes', { ...form, consent: '' })).status, 400, 'consent is required');
   assert.equal((await peer('/notes', form)).status, 302);
@@ -64,20 +75,35 @@ test('full flow: consent, record, draft, sign, lock, review', async () => {
   assert.deepEqual(await up.json(), { redirect: `/notes/${id}` });
   let n = db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
   assert.equal(n.status, 'draft'); assert.equal(n.duration_min, 25); assert.match(n.transcript, /sober 47 days/);
+  assert.deepEqual([n.end_time, n.service_code, n.units], ['14:25', 'H0038', 2]);
+  assert.equal(JSON.parse(n.z_suggestions)[0].code, 'Z59.82');
   assert.equal(fs.readdirSync(dir).filter((f) => !f.startsWith('scribe.db')).length, 0, 'no audio file is written');
 
   assert.equal((await other(`/notes/${id}`)).status, 404, 'staff cannot see other staff notes');
-  assert.match((await sup(`/notes/${id}`)).text, /Peer Support Note/, 'supervisors can see all notes');
+  assert.match((await sup(`/notes/${id}`)).text, /Peer Recovery Support Note/, 'supervisors can see all notes');
 
   await peer(`/notes/${id}/sign`, { attest: '1' });
   assert.equal(db.prepare('SELECT status FROM notes WHERE id = ?').get(id).status, 'draft', 'test placeholders block signing');
-  const sections = { s_purpose: 'Recovery goals.', s_activities: 'Shared experience.', s_response: 'Engaged.', s_strengths_barriers: 'Sponsor support; no ride to court.', s_plan: 'Meet Thursday 2 PM.' };
-  assert.equal((await peer(`/notes/${id}/sign`, sections)).status, 400, 'attestation is required');
-  assert.equal(JSON.parse(db.prepare('SELECT sections FROM notes WHERE id = ?').get(id).sections).plan, 'Meet Thursday 2 PM.', 'edits are kept when attestation is missing');
-  await peer(`/notes/${id}/save`, sections);
-  await peer(`/notes/${id}/sign`, { ...sections, attest: '1' });
+  const sections = { s_goal: 'Goal 2.', s_interventions: 'Used shared lived experience.', s_response: 'Engaged; progressing.',
+    s_necessity: 'Cravings and no transport to court; continued services needed.', s_plan: 'Meet Thursday 2 PM.',
+    start_time: '14:00', end_time: '14:25', service_code: 'H0038', plan_goal: 'Goal 2: relapse prevention plan', asam: ['5', '6'], z: 'Z59.82' };
+  let r = await peer(`/notes/${id}/sign`, { ...sections, attest: '1' });
+  assert.equal(r.status, 400); assert.match(r.text, /ICD-10 diagnosis/, 'a diagnosis code is required to sign');
+  assert.equal((await peer(`/notes/${id}/sign`, { ...sections, dx: 'F11.20' })).status, 400, 'attestation is required');
+  assert.equal(JSON.parse(db.prepare('SELECT sections FROM notes WHERE id = ?').get(id).sections).plan, 'Meet Thursday 2 PM.', 'edits are kept when signing is refused');
+  r = await peer(`/notes/${id}/sign`, { ...sections, dx: ['F11.20', 'F99.99'], attest: '1' });
+  assert.equal(r.status, 302, r.text.match(/class="error">([^<]+)/)?.[1]);
   n = db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
   assert.equal(n.status, 'signed'); assert.equal(n.transcript, null, 'transcript deleted on signing');
+  assert.deepEqual(JSON.parse(n.dx_codes), ['F11.20', 'Z59.82'], 'unknown codes are dropped; accepted Z code kept');
+  assert.deepEqual(JSON.parse(n.asam), [5, 6]);
+  assert.equal(n.content_hash, noteHash(n), 'integrity code matches');
+  const signedView = (await peer(`/notes/${id}`)).text;
+  assert.match(signedView, /F11.20 Opioid dependence/); assert.match(signedView, /42 CFR part 2/); assert.doesNotMatch(signedView, /Integrity check failed/);
+  db.prepare("UPDATE notes SET sections = replace(sections, 'Thursday', 'Friday') WHERE id = ?").run(id);
+  assert.match((await peer(`/notes/${id}`)).text, /Integrity check failed/, 'tampering is detected');
+  assert.ok(db.prepare("SELECT 1 FROM audit WHERE action = 'integrity_mismatch' AND note_id = ?").get(id), 'tampering is logged');
+  db.prepare("UPDATE notes SET sections = replace(sections, 'Friday', 'Thursday') WHERE id = ?").run(id);
 
   await peer(`/notes/${id}/save`, { ...sections, s_plan: 'changed' });
   assert.equal(JSON.parse(db.prepare('SELECT sections FROM notes WHERE id = ?').get(id).sections).plan, 'Meet Thursday 2 PM.', 'signed notes are locked');
@@ -87,8 +113,11 @@ test('full flow: consent, record, draft, sign, lock, review', async () => {
 
   assert.equal((await admin(`/notes/${id}/review`, {})).status, 302);
   assert.ok(db.prepare('SELECT reviewed_at FROM notes WHERE id = ?').get(id).reviewed_at);
-  const actions = db.prepare('SELECT action FROM audit WHERE note_id = ? ORDER BY id').all(id).map((a) => a.action);
-  assert.deepEqual(actions.filter((a) => a !== 'viewed'), ['created', 'transcribed', 'drafted', 'edited', 'signed', 'addendum', 'reviewed']);
+  const actions = db.prepare("SELECT action FROM audit WHERE note_id = ? AND actor != 'system' ORDER BY id").all(id).map((a) => a.action);
+  assert.deepEqual([...new Set(actions.filter((a) => a !== 'viewed'))], ['created', 'transcribed', 'drafted', 'edited', 'signed', 'addendum', 'reviewed']);
+  const csv = await admin('/admin/audit.csv');
+  assert.equal(csv.status, 200); assert.match(csv.text, /^at,actor,action/);
+  assert.equal((await peer('/admin/audit.csv')).status, 403);
 
   const cross = await fetch(`${base}/notes`, { method: 'POST', headers: { 'x-dev-user': 'jenna@x.org', origin: 'https://evil.example', 'content-type': 'application/x-www-form-urlencoded' }, body: 'a=1' });
   assert.equal(cross.status, 403, 'cross-site posts are blocked');
@@ -97,11 +126,19 @@ test('full flow: consent, record, draft, sign, lock, review', async () => {
 test('typed notes path and keyword flags', async () => {
   const peer = as('jenna@x.org');
   const db = server._events.request.locals.db;
-  await peer('/notes', { resident_ref: 'AB', session_type: 'Case management', template: 'dap', session_date: '2026-12-09', consent: '1' });
+  await peer('/notes', { resident_ref: 'AB', session_type: 'Case management', template: 'dap', session_date: '2026-12-09', start_time: '09:00', place: '55', consent: '1' });
   const id = db.prepare('SELECT MAX(id) id FROM notes').get().id;
   await peer(`/notes/${id}/text`, { transcript: 'Resident said she relapsed on Saturday and called her sponsor.' });
   const n = db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
   assert.equal(n.status, 'draft');
   assert.equal(JSON.parse(n.risk_flags)[0].type, 'Overdose / use');
   assert.match((await peer(`/notes/${id}`)).text, /Risk flags - act on these now/);
+});
+
+test('abandoned sessions are purged after 7 days', () => {
+  const db = server._events.request.locals.db;
+  db.prepare(`INSERT INTO notes (author_email, resident_ref, session_type, template, session_date, consent, status, created_at, updated_at)
+    VALUES ('x', 'OLD', 'Case management', 'dap', '2026-01-01', 1, 'new', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`).run();
+  const app2 = createApp({ AUTH_MODE: 'dev', DATA_DIR: dir });
+  assert.equal(app2.locals.db.prepare("SELECT COUNT(*) n FROM notes WHERE resident_ref = 'OLD'").get().n, 0);
 });

@@ -3,13 +3,21 @@ const path = require('path');
 const express = require('express');
 const { open, audit } = require('./src/db');
 const { makeAuth, requireRole, sameOrigin } = require('./src/auth');
-const { TEMPLATES, SESSION_TYPES } = require('./src/templates');
+const { TEMPLATES, SESSION_TYPES, PLACES, ASAM } = require('./src/templates');
+const { ICD10, F_CODES, SERVICES, serviceFor } = require('./src/codes');
+const { checkNote, noteHash, minutesBetween, parse } = require('./src/checks');
 const { transcribe } = require('./src/transcribe');
 const { draftNote } = require('./src/draft');
 const { scan } = require('./src/safety');
 const views = require('./src/views');
 
 const RESIDENT_RE = /^[A-Za-z0-9-]{1,12}$/;
+const TIME_RE = /^\d\d:\d\d$/;
+const list = (v) => (v === undefined ? [] : Array.isArray(v) ? v : [v]).map(String);
+const addMinutes = (hhmm, mins) => {
+  const t = (Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3)) + mins) % 1440;
+  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+};
 const NOTE_SQL = `SELECT n.*, s.name AS author_name, s.credentials AS author_credentials
   FROM notes n LEFT JOIN staff s ON s.email = n.author_email`;
 
@@ -38,6 +46,18 @@ function createApp(env = process.env) {
   app.use(sameOrigin);
   app.use(makeAuth(db, env));
 
+  // Minimum necessary: sessions created but never recorded or typed are removed after 7 days.
+  const purge = () => {
+    const old = new Date(Date.now() - 7 * 864e5).toISOString();
+    const r = db.prepare("DELETE FROM notes WHERE status = 'new' AND created_at < ?").run(old);
+    if (r.changes) audit(db, 'system', 'purged_abandoned', null, `${r.changes} unrecorded session(s) older than 7 days`);
+  };
+  purge();
+  setInterval(purge, 36e5).unref();
+  app.locals.idle = { minutes: Number(env.IDLE_MINUTES || 15), logout: env.AUTH_MODE === 'dev' ? '/locked' : '/.auth/logout?post_logout_redirect_uri=/' };
+  views.setIdle(app.locals.idle);
+  app.get('/locked', (req, res) => res.send(views.message('Signed out for inactivity', 'Your session was locked after inactivity to protect resident information. Refresh to sign in again.')));
+
   const flash = (req) => (typeof req.query.m === 'string' ? req.query.m.slice(0, 120) : '');
   const now = () => new Date().toISOString();
   const getNote = (id) => db.prepare(`${NOTE_SQL} WHERE n.id = ?`).get(Number(id));
@@ -58,11 +78,12 @@ function createApp(env = process.env) {
     const keywordFlags = scan(transcript);
     db.prepare('UPDATE notes SET transcript = ?, updated_at = ?, error = NULL WHERE id = ?').run(transcript, now(), n.id);
     try {
-      const d = await draftNote(n, transcript, env);
+      const d = await draftNote({ ...n, dx: parse(n.dx_codes, []) }, transcript, env);
       const aiFlags = (d.risk_flags || []).map((f) => ({ ...f, source: 'ai' }));
       const flags = [...aiFlags, ...keywordFlags.filter((k) => !aiFlags.some((a) => a.evidence.includes(k.evidence.slice(0, 40))))];
-      db.prepare(`UPDATE notes SET status = 'draft', sections = ?, risk_flags = ?, missing_info = ?, drafted_by = ?, updated_at = ? WHERE id = ?`)
-        .run(JSON.stringify(d.sections), JSON.stringify(flags), JSON.stringify(d.missing_info || []), d.drafted_by, now(), n.id);
+      db.prepare(`UPDATE notes SET status = 'draft', sections = ?, risk_flags = ?, missing_info = ?, drafted_by = ?, asam = ?, z_suggestions = ?, updated_at = ? WHERE id = ?`)
+        .run(JSON.stringify(d.sections), JSON.stringify(flags), JSON.stringify(d.missing_info || []), d.drafted_by,
+          JSON.stringify(d.asam_dimensions || []), JSON.stringify(d.z_codes || []), now(), n.id);
       audit(db, actor, 'drafted', n.id, `${d.drafted_by}; ${flags.length} risk flag(s)`);
     } catch (e) {
       db.prepare('UPDATE notes SET error = ?, risk_flags = ?, updated_at = ? WHERE id = ?')
@@ -83,14 +104,20 @@ function createApp(env = process.env) {
 
   app.post('/notes', (req, res) => {
     const b = req.body;
+    const dx = list(b.dx).filter((c) => F_CODES.includes(c));
     const err = !RESIDENT_RE.test(b.resident_ref || '') ? 'Resident ID or initials: 1-12 letters, numbers or dashes. Never a full name.'
       : !(b.session_type in SESSION_TYPES) ? 'Choose a session type.'
         : !(b.template in TEMPLATES) ? 'Choose a note format.'
           : !/^\d{4}-\d{2}-\d{2}$/.test(b.session_date || '') ? 'Enter the session date.'
-            : b.consent !== '1' ? 'Confirm consent to record. If there is no consent, continue and type your notes instead.' : '';
-    if (err) return res.status(400).send(views.newForm(req.user, err, b));
-    const r = db.prepare(`INSERT INTO notes (author_email, resident_ref, session_type, template, session_date, consent, status, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 1, 'new', ?, ?)`).run(req.user.email, b.resident_ref.toUpperCase(), b.session_type, b.template, b.session_date, now(), now());
+            : !TIME_RE.test(b.start_time || '') ? 'Enter the start time.'
+              : !(b.place in PLACES) ? 'Choose where the service took place.'
+                : b.consent !== '1' ? 'Confirm consent to record. If there is no consent, continue and type your notes instead.' : '';
+    if (err) return res.status(400).send(views.newForm(req.user, err, { ...b, dx }));
+    const code = SESSION_TYPES[b.session_type].code;
+    const r = db.prepare(`INSERT INTO notes (author_email, resident_ref, session_type, template, session_date, start_time, place, plan_goal,
+      dx_codes, service_code, consent, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'new', ?, ?)`)
+      .run(req.user.email, b.resident_ref.toUpperCase(), b.session_type, b.template, b.session_date, b.start_time, b.place,
+        String(b.plan_goal || '').trim().slice(0, 300), JSON.stringify(dx), code, now(), now());
     audit(db, req.user.email, 'created', r.lastInsertRowid, `consent confirmed; ${b.session_type}`);
     res.redirect(`/notes/${r.lastInsertRowid}/record`);
   });
@@ -109,7 +136,11 @@ function createApp(env = process.env) {
     if (n.status !== 'new') return res.status(409).json({ error: 'This note already has a draft.' });
     if (!Buffer.isBuffer(req.body) || req.body.length < 1000) return res.status(400).json({ error: 'The recording was empty. Try again.' });
     const minutes = Math.round(Number(req.query.seconds || 0) / 60);
-    if (minutes) db.prepare('UPDATE notes SET duration_min = ? WHERE id = ?').run(minutes, n.id);
+    if (minutes) {
+      const svc = serviceFor(n.service_code, minutes);
+      db.prepare('UPDATE notes SET duration_min = ?, end_time = ?, service_code = ?, units = ? WHERE id = ?')
+        .run(minutes, addMinutes(n.start_time, minutes), svc.code, svc.units, n.id);
+    }
     let transcript;
     try {
       transcript = await transcribe(req.body, req.get('content-type'), env);
@@ -149,16 +180,31 @@ function createApp(env = process.env) {
     if (!n) return;
     if (n.author_email !== req.user.email) audit(db, req.user.email, 'viewed', n.id);
     const addenda = db.prepare('SELECT * FROM addenda WHERE note_id = ? ORDER BY at').all(n.id);
+    if (n.status === 'signed' && n.content_hash !== noteHash(n)) audit(db, 'system', 'integrity_mismatch', n.id);
     res.send(views.noteView(req.user, n, addenda));
   });
 
-  const sectionsFrom = (n, body) => Object.fromEntries(TEMPLATES[n.template].sections.map(([k]) => [k, String(body[`s_${k}`] ?? '').slice(0, 8000)]));
+  /** Applies the review form: sections, times, codes, ASAM. Recomputes units from the times. */
+  function applyForm(n, b) {
+    const sections = Object.fromEntries(TEMPLATES[n.template].sections.map(([k]) => [k, String(b[`s_${k}`] ?? '').slice(0, 8000)]));
+    const start = TIME_RE.test(b.start_time || '') ? b.start_time : n.start_time;
+    const end = TIME_RE.test(b.end_time || '') ? b.end_time : n.end_time;
+    const code = b.service_code in SERVICES ? b.service_code : n.service_code;
+    const svc = serviceFor(code, minutesBetween(start, end));
+    const dx = [...list(b.dx).filter((c) => F_CODES.includes(c)), ...list(b.z).filter((c) => c in ICD10 && c.startsWith('Z'))];
+    const asam = list(b.asam).map(Number).filter((d) => d in ASAM);
+    db.prepare(`UPDATE notes SET sections = ?, start_time = ?, end_time = ?, duration_min = ?, service_code = ?, units = ?, dx_codes = ?, asam = ?,
+      plan_goal = ?, updated_at = ? WHERE id = ?`)
+      .run(JSON.stringify(sections), start, end, Math.max(0, minutesBetween(start, end)) || null, svc.code, svc.units,
+        JSON.stringify([...new Set(dx)]), JSON.stringify(asam), String(b.plan_goal ?? n.plan_goal ?? '').trim().slice(0, 300), now(), n.id);
+    return getNote(n.id);
+  }
 
   app.post('/notes/:id/save', (req, res) => {
     const n = loadNote(req, res, { authorOnly: true });
     if (!n) return;
     if (n.status !== 'draft') return res.redirect(`/notes/${n.id}`);
-    db.prepare('UPDATE notes SET sections = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(sectionsFrom(n, req.body)), now(), n.id);
+    applyForm(n, req.body);
     audit(db, req.user.email, 'edited', n.id);
     res.redirect(`/notes/${n.id}?m=Draft saved.`);
   });
@@ -167,16 +213,17 @@ function createApp(env = process.env) {
     const n = loadNote(req, res, { authorOnly: true });
     if (!n) return;
     if (n.status !== 'draft') return res.redirect(`/notes/${n.id}`);
-    const sections = req.body[`s_${TEMPLATES[n.template].sections[0][0]}`] !== undefined ? sectionsFrom(n, req.body) : JSON.parse(n.sections || '{}');
-    db.prepare('UPDATE notes SET sections = ? WHERE id = ?').run(JSON.stringify(sections), n.id);
-    const fresh = getNote(n.id);
+    const fresh = req.body.start_time !== undefined ? applyForm(n, req.body) : n;
+    audit(db, req.user.email, 'edited', n.id);
+    const missing = checkNote(fresh).filter((c) => !c.ok);
+    if (missing.length) return res.status(400).send(views.noteView(req.user, fresh, [], `Your edits are saved. Complete before signing: ${missing.map((m) => m.label).join('; ')}.`));
     if (req.body.attest !== '1') return res.status(400).send(views.noteView(req.user, fresh, [], 'Your edits are saved. Tick the review statement to sign.'));
-    if (Object.values(sections).some((v) => /^\[Test draft/.test(v))) {
-      return res.status(400).send(views.noteView(req.user, fresh, [], 'Replace the test placeholder text before signing.'));
-    }
     const keep = env.KEEP_TRANSCRIPT === '1';
-    db.prepare(`UPDATE notes SET status = 'signed', signed_at = ?, updated_at = ?${keep ? '' : ', transcript = NULL'} WHERE id = ?`).run(now(), now(), n.id);
-    audit(db, req.user.email, 'signed', n.id, keep ? 'transcript kept' : 'transcript deleted');
+    const signedAt = now();
+    const hash = noteHash({ ...fresh, signed_at: signedAt });
+    db.prepare(`UPDATE notes SET status = 'signed', signed_at = ?, content_hash = ?, updated_at = ?${keep ? '' : ', transcript = NULL'} WHERE id = ?`)
+      .run(signedAt, hash, now(), n.id);
+    audit(db, req.user.email, 'signed', n.id, `${keep ? 'transcript kept' : 'transcript deleted'}; integrity ${hash.slice(0, 12)}`);
     res.redirect('/?m=Note signed.');
   });
 
@@ -222,6 +269,14 @@ function createApp(env = process.env) {
   app.get('/admin', requireRole('admin'), (req, res) => {
     res.send(views.admin(req.user, db.prepare('SELECT * FROM staff ORDER BY active DESC, name').all(),
       db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 200').all(), flash(req)));
+  });
+
+  app.get('/admin/audit.csv', requireRole('admin'), (req, res) => {
+    const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = db.prepare('SELECT * FROM audit ORDER BY id').all();
+    audit(db, req.user.email, 'audit_exported', null, `${rows.length} rows`);
+    res.set({ 'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename="scribe-audit-log.csv"' });
+    res.send(['at,actor,action,note_id,detail', ...rows.map((r) => [r.at, r.actor, r.action, r.note_id, r.detail].map(q).join(','))].join('\n'));
   });
 
   app.post('/admin/staff', requireRole('admin'), (req, res) => {

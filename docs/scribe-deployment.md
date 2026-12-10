@@ -56,7 +56,7 @@ Same as the trip tracker (`docs/app-deployment.md`), with these changes:
 | `AZURE_SPEECH_REGION` | e.g. `eastus` |
 | `ANTHROPIC_API_KEY` | Key from step 3 |
 
-Optional: `CLAUDE_MODEL` (default `claude-opus-5-5`), `MAX_SPEAKERS` (default 6), `KEEP_TRANSCRIPT=1` to keep transcripts after signing (not recommended).
+Optional: `IDLE_MINUTES` (automatic logoff, default 15), `CLAUDE_MODEL` (default `claude-opus-5-5`), `MAX_SPEAKERS` (default 6), `KEEP_TRANSCRIPT=1` to keep transcripts after signing (not recommended).
 
 ### 5. First sign-in
 1. Sign in as the compliance account → **Admin** → add supervisors and staff with their credentials (shown on the signature line).
@@ -76,6 +76,12 @@ npm test
 | Claude note draft | a few cents per note |
 | App Service B1 | about $13/month |
 Confirm current pricing before budgeting.
+
+## Billing setup to confirm with your biller
+- Service codes and units are **suggestions**. Confirm each code, modifier (e.g. HQ for group) and unit rule against West Virginia Medicaid (BMS) and each commercial payer before go-live, and edit `scribe/src/templates.js` and `scribe/src/codes.js` to match.
+- The ICD-10 list is in `scribe/src/codes.js`. Add any codes your residents commonly carry. Review it every October 1.
+
+HIPAA control map: `docs/HIPAA-safeguards-scribe.md`.
 
 ## Known limits (v1)
 - Upload happens after the session. Keep the screen on; iPhones may pause recording if the screen locks or another app takes the mic.

@@ -20,8 +20,8 @@
     const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
     rec = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : {});
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    rec.onstop = () => { stream.getTracks().forEach((t) => t.stop()); blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' }); upload(); };
-    rec.start(5000);
+    rec.onstop = () => { window.scribeRecording = false; stream.getTracks().forEach((t) => t.stop()); blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' }); upload(); };
+    rec.start(5000); window.scribeRecording = true;
     keepAwake(); run(true); show(pause, stop);
     state.textContent = 'Recording. Keep this screen open.';
   });

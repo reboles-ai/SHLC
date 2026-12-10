@@ -1,5 +1,11 @@
 'use strict';
-const { TEMPLATES, SESSION_TYPES } = require('./templates');
+const { TEMPLATES, SESSION_TYPES, PLACES, PLACE_LIST, ASAM } = require('./templates');
+const { ICD10, F_CODES, SERVICES } = require('./codes');
+const { checkNote, noteHash } = require('./checks');
+
+let idle = { minutes: 15, logout: '/locked' };
+const setIdle = (v) => { idle = v; };
+const PART2 = '42 CFR part 2 prohibits unauthorized use or disclosure of these records.';
 
 const TZ = process.env.TZ || 'America/New_York';
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -14,11 +20,15 @@ function layout(title, user, body, notice) {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f9f8f6"><link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/brand/icon-180.png"><link rel="icon" href="/brand/icon-192.png">
-<title>${esc(title)} - SHLC Scribe</title><link rel="stylesheet" href="/style.css"></head><body>
+<title>${esc(title)} - SHLC Scribe</title><link rel="stylesheet" href="/style.css"></head>
+<body${user ? ` data-idle="${idle.minutes}" data-logout="${esc(idle.logout)}"` : ''}>
 <header><img class="emblem" src="/brand/emblem.png" alt="" width="480" height="254">
 <img class="wordmark" src="/brand/wordmark.png" alt="Serenity Hills Life Center" width="720" height="219">
 <p class="app">Scribe${user ? ` <span>&middot; ${esc(user.name)}</span>` : ''}</p></header>${nav}
-<main>${notice ? `<p class="notice">${esc(notice)}</p>` : ''}${body}</main></body></html>`;
+<main>${notice ? `<p class="notice">${esc(notice)}</p>` : ''}${body}</main>
+<footer><p class="tag">Transforming Lives in Extraordinary Ways.</p>
+<p>Confidential &middot; Contains protected health information. ${PART2}</p></footer>
+${user ? '<script src="/idle.js"></script>' : ''}</body></html>`;
 }
 
 const message = (title, text) => layout(title, null, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`);
@@ -39,24 +49,39 @@ function home(user, notes, notice) {
 <h2>Signed, last 30</h2>${done.map((n) => noteRow(n)).join('') || '<p class="muted">None yet.</p>'}`, notice);
 }
 
+/** Searchable checkbox list of diagnosis codes (F and O codes, copied from the chart). */
+function dxPicker(selected = []) {
+  return `<fieldset class="codes"><legend>ICD-10 diagnoses from the chart</legend>
+<small>Copy from the resident's chart. Scribe never assigns a diagnosis.</small>
+<input type="search" class="code-filter" placeholder="Search code or name, e.g. F11 or opioid" aria-label="Search diagnoses">
+<div class="code-list">${F_CODES.map((c) => `<label class="radio code${selected.includes(c) ? ' on' : ''}"><input type="checkbox" name="dx" value="${c}"${selected.includes(c) ? ' checked' : ''}>
+<span><b>${c}</b> ${esc(ICD10[c])}</span></label>`).join('')}</div></fieldset>`;
+}
+
 function newForm(user, error, v = {}) {
   const today = new Date().toLocaleDateString('en-CA', { timeZone: TZ });
+  const nowTime = new Date().toLocaleTimeString('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
   return layout('New session', user, `<h1>New session</h1>${error ? `<p class="error">${esc(error)}</p>` : ''}
 <form method="post" action="/notes">
   <label>Resident ID or initials <small>Never a full name.</small>
     <input name="resident_ref" maxlength="12" pattern="[A-Za-z0-9\\-]{1,12}" required autocomplete="off" value="${esc(v.resident_ref)}"></label>
   <label>Session type<select name="session_type" id="stype" required>${Object.entries(SESSION_TYPES).map(([s, t]) =>
-    `<option data-t="${t}"${s === v.session_type ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+    `<option data-t="${t.template}"${s === v.session_type ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
   <label>Note format<select name="template" id="tmpl">${Object.entries(TEMPLATES).map(([k, t]) =>
     `<option value="${k}"${k === v.template ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
-  <label>Session date<input type="date" name="session_date" required value="${esc(v.session_date || today)}"></label>
+  <div class="two"><label>Session date<input type="date" name="session_date" required value="${esc(v.session_date || today)}"></label>
+  <label>Start time<input type="time" name="start_time" required value="${esc(v.start_time || nowTime)}"></label></div>
+  <label>Place of service<select name="place" required>${PLACE_LIST.map(([k, l]) => `<option value="${k}"${k === v.place ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+  <label>Treatment / recovery plan goal for this session <small>Copy the goal from the plan. Payers need every note tied to a goal.</small>
+    <input name="plan_goal" maxlength="300" value="${esc(v.plan_goal)}" placeholder="e.g. Goal 2: Develop relapse prevention plan with 3 coping skills"></label>
+  ${dxPicker(v.dx || [])}
   <fieldset><legend>Consent to record</legend>
     <label class="radio"><input type="checkbox" name="consent" value="1" required> The resident (and everyone present) was told the session will be recorded to help write the note, and agreed.</label>
   </fieldset>
   <p class="muted">No consent? Choose "Type notes instead" on the next screen. Never record without consent.</p>
   <button class="go">Continue</button>
 </form>
-<script src="/new.js"></script>`);
+<script src="/new.js"></script><script src="/codes.js"></script>`);
 }
 
 function record(user, n) {
@@ -78,21 +103,45 @@ function record(user, n) {
 <script src="/record.js"></script>`);
 }
 
+function checklist(n) {
+  const items = checkNote(n);
+  const done = items.every((i) => i.ok);
+  return `<div class="card ${done ? 'soft' : 'warn'}"><b>Payer documentation checklist</b>${done ? ' &middot; ready to sign' : ''}
+<ul class="checks">${items.map((i) => `<li class="${i.ok ? 'ok' : 'no'}">${i.ok ? '&#10003;' : '&#10007;'} ${esc(i.label)}</li>`).join('')}</ul>
+<small>Updates when you save.</small></div>`;
+}
+
+function billingSummary(n) {
+  const dx = json(n.dx_codes, []);
+  const asam = json(n.asam, []);
+  const svc = SERVICES[n.service_code];
+  return `<h3>Service</h3><p>Date ${esc(n.session_date)} &middot; ${esc(n.start_time || '?')}-${esc(n.end_time || '?')} (${esc(n.duration_min ?? '?')} min)<br>
+${esc(PLACES[n.place] || '')}<br>Service code ${esc(n.service_code)}${svc ? ` - ${esc(svc.name)}` : ''} &middot; Units ${esc(n.units ?? 0)}</p>
+<h3>Diagnoses (ICD-10-CM)</h3><p>${dx.map((c) => `${esc(c)} ${esc(ICD10[c] || '')}`).join('<br>') || 'None'}</p>
+<h3>Treatment plan goal</h3><p>${esc(n.plan_goal || 'Not recorded')}</p>
+<h3>ASAM dimensions addressed</h3><p>${asam.map((d) => `${d}. ${esc(ASAM[d])}`).join('<br>') || 'None recorded'}</p>`;
+}
+
 function noteView(user, n, addenda, error) {
   const t = TEMPLATES[n.template];
   const sections = json(n.sections, {});
   const flags = json(n.risk_flags, []);
   const missing = json(n.missing_info, []);
+  const dx = json(n.dx_codes, []);
+  const zs = json(n.z_suggestions, []);
+  const asam = json(n.asam, []);
   const mine = n.author_email === user.email;
   const editable = mine && n.status === 'draft';
+  const intact = n.status !== 'signed' || n.content_hash === noteHash(n);
   const flagBox = flags.length ? `<div class="risk"><h3>Risk flags - act on these now</h3><ul>${flags.map((f) =>
     `<li><b>${esc(f.type)}</b>${f.source === 'keyword' ? ' (keyword check)' : ''}: "${esc(f.evidence)}"</li>`).join('')}</ul>
 <p>Follow the SHLC safety protocol and notify your supervisor. Flags do not replace your judgment, and no flag does not mean no risk.</p></div>` : '';
   const head = `<h1>${esc(/Note$/.test(t.name) ? t.name : `${t.name} note`)}</h1>${error ? `<p class="error">${esc(error)}</p>` : ''}
+${intact ? '' : '<p class="error">Integrity check failed: this signed note was changed after signing. Report to the Compliance Officer.</p>'}
 <div class="card"><p><strong>Resident ${esc(n.resident_ref)}</strong> &middot; ${esc(n.session_type)} &middot; ${esc(n.session_date)}</p>
 <p class="muted">Author ${esc(n.author_name || n.author_email)} &middot; <span class="pill">${STATUS[n.status]}</span>
 ${n.signed_at ? `<br>Signed ${esc(when(n.signed_at))}` : ''}${n.reviewed_at ? `<br>Reviewed by ${esc(n.reviewed_by)} ${esc(when(n.reviewed_at))}${n.review_comment ? `: ${esc(n.review_comment)}` : ''}` : ''}
-${n.drafted_by ? `<br>Drafted with AI (${esc(n.drafted_by)})` : ''}</p></div>${flagBox}`;
+${n.drafted_by ? `<br>Drafted with AI (${esc(n.drafted_by)}), reviewed and edited by author` : ''}</p></div>${flagBox}`;
 
   if (n.status === 'new') {
     return layout('Note', user, `${head}${n.error ? `<p class="error">${esc(n.error)}</p>` : ''}
@@ -101,22 +150,43 @@ ${n.transcript ? `<form method="post" action="/notes/${n.id}/redraft"><button cl
 <form method="post" action="/notes/${n.id}/discard"><button class="link-button">Discard</button></form>`);
   }
   const body = editable ? `
-${missing.length ? `<div class="card warn"><b>Check before signing</b><ul>${missing.map((m) => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
+${missing.length ? `<div class="card warn"><b>AI could not find in the session</b><ul>${missing.map((m) => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
 <form method="post" action="/notes/${n.id}/save">
-${t.sections.map(([k, label]) => `<label>${esc(label)}<textarea name="s_${k}" rows="5" maxlength="8000">${esc(sections[k])}</textarea></label>`).join('')}
+<fieldset><legend>Service details</legend>
+<div class="two"><label>Start time<input type="time" name="start_time" value="${esc(n.start_time)}" required></label>
+<label>End time<input type="time" name="end_time" value="${esc(n.end_time)}"></label></div>
+<label>Service code <small>Suggested from the session type. Confirm against the payer.</small><select name="service_code">${Object.entries(SERVICES).map(([c, sv]) =>
+    `<option value="${c}"${c === n.service_code ? ' selected' : ''}>${c} - ${esc(sv.name)}</option>`).join('')}</select></label>
+<p class="muted">Units: <b>${esc(n.units ?? 0)}</b> (recalculated from the times when you save; 15-minute codes use the 8-minute rule)</p>
+<label>Treatment / recovery plan goal<input name="plan_goal" maxlength="300" value="${esc(n.plan_goal)}"></label></fieldset>
+${dxPicker(dx.filter((c) => !c.startsWith('Z')))}
+<fieldset><legend>Social factor codes (Z codes)</legend>
+${zs.length ? '<small>Suggested by AI from the session. Tick only the ones that are accurate.</small>' : '<small>No social factors were suggested.</small>'}
+${zs.map((z) => `<label class="radio code"><input type="checkbox" name="z" value="${esc(z.code)}"${dx.includes(z.code) ? ' checked' : ''}>
+<span><b>${esc(z.code)}</b> ${esc(ICD10[z.code] || '')}<br><small>"${esc(z.evidence)}"</small></span></label>`).join('')}
+${dx.filter((c) => c.startsWith('Z') && !zs.some((z) => z.code === c)).map((c) => `<input type="hidden" name="z" value="${esc(c)}">`).join('')}</fieldset>
+<fieldset><legend>ASAM dimensions addressed</legend>${Object.entries(ASAM).map(([d, l]) =>
+    `<label class="radio"><input type="checkbox" name="asam" value="${d}"${asam.includes(Number(d)) ? ' checked' : ''}> ${d}. ${esc(l)}</label>`).join('')}</fieldset>
+${t.sections.map(([k, label]) => `<label>${esc(label)}<textarea name="s_${k}" rows="6" maxlength="8000">${esc(sections[k])}</textarea></label>`).join('')}
 <button>Save draft</button>
+${checklist(n)}
 <fieldset><legend>Sign</legend><label class="radio"><input type="checkbox" name="attest" value="1">
-I reviewed and corrected this note. It accurately reflects the session I provided.</label></fieldset>
+I provided this service, reviewed and corrected this note, and it accurately reflects the session.</label></fieldset>
 <button class="go" formaction="/notes/${n.id}/sign">Save and sign note</button></form>
 ${n.transcript ? `<details><summary>Transcript (deleted when you sign)</summary><pre>${esc(n.transcript)}</pre></details>` : ''}
-<form method="post" action="/notes/${n.id}/discard"><button class="link-button">Discard this draft</button></form>`
-    : `<div class="card note" id="noteText">${t.sections.map(([k, label]) => `<h3>${esc(label)}</h3><p>${esc(sections[k]).replace(/\n/g, '<br>')}</p>`).join('')}
-${n.signed_at ? `<p class="muted">Electronically signed by ${esc(n.author_name || n.author_email)}${n.author_credentials ? `, ${esc(n.author_credentials)}` : ''} on ${esc(when(n.signed_at))}</p>` : ''}</div>
+<form method="post" action="/notes/${n.id}/discard"><button class="link-button">Discard this draft</button></form>
+<script src="/codes.js"></script>`
+    : `<div class="card note" id="noteText"><p><b>Serenity Hills Life Center</b> &middot; ${esc(t.name)}<br>Resident ${esc(n.resident_ref)} &middot; ${esc(n.session_type)}</p>
+${billingSummary(n)}
+${t.sections.map(([k, label]) => `<h3>${esc(label)}</h3><p>${esc(sections[k]).replace(/\n/g, '<br>')}</p>`).join('')}
+${n.signed_at ? `<p class="muted">Electronically signed by ${esc(n.author_name || n.author_email)}${n.author_credentials ? `, ${esc(n.author_credentials)}` : ''} on ${esc(when(n.signed_at))}<br>
+Integrity code ${esc((n.content_hash || '').slice(0, 16))}</p>` : ''}
+<p class="muted">${PART2}</p></div>
 <button id="copy" data-target="noteText">Copy note for EHR</button>
 ${addenda.map((a) => `<div class="card"><h3>Addendum</h3><p>${esc(a.text).replace(/\n/g, '<br>')}</p><p class="muted">${esc(a.author_email)} &middot; ${esc(when(a.at))}</p></div>`).join('')}
 ${mine && n.status === 'signed' ? `<form method="post" action="/notes/${n.id}/addendum"><label>Add an addendum <small>Signed notes cannot be changed. Corrections go here.</small>
 <textarea name="text" rows="3" maxlength="4000" required></textarea></label><button>Add addendum</button></form>` : ''}
-${user.role !== 'staff' && n.status === 'signed' && !n.reviewed_at ? `<form method="post" action="/notes/${n.id}/review"><label>Supervisor review comment <small>Optional</small>
+${user.role !== 'staff' && n.status === 'signed' && !n.reviewed_at && !mine ? `<form method="post" action="/notes/${n.id}/review"><label>Supervisor review comment <small>Optional</small>
 <input name="comment" maxlength="300"></label><button class="go">Mark reviewed</button></form>` : ''}
 <script src="/copy.js"></script>`;
   return layout('Note', user, head + body);
@@ -142,8 +212,8 @@ ${staff.map((s) => `<tr><td>${esc(s.name)}${s.credentials ? `, ${esc(s.credentia
 <label>Credentials <small>Shown on the signature, e.g. CPRS, LSW</small><input name="credentials" maxlength="40"></label>
 <label>Role<select name="role"><option value="staff">Staff</option><option value="supervisor">Supervisor</option><option value="admin">Admin</option></select></label>
 <button class="go">Save staff</button></form>
-<h2>Audit log (latest 200)</h2><div class="scroll"><table><tr><th>When</th><th>Who</th><th>Action</th><th>Note</th><th>Detail</th></tr>
+<h2>Audit log (latest 200)</h2><a class="button" href="/admin/audit.csv">Download full audit log (CSV)</a><div class="scroll"><table><tr><th>When</th><th>Who</th><th>Action</th><th>Note</th><th>Detail</th></tr>
 ${auditRows.map((a) => `<tr><td>${esc(when(a.at))}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td>${a.note_id ?? ''}</td><td>${esc(a.detail)}</td></tr>`).join('')}</table></div>`, notice);
 }
 
-module.exports = { layout, message, home, newForm, record, noteView, review, admin };
+module.exports = { setIdle, layout, message, home, newForm, record, noteView, review, admin };
