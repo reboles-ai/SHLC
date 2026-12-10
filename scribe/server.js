@@ -44,7 +44,23 @@ function createApp(env = process.env) {
   app.use(express.static(path.join(__dirname, 'public')));
   app.use(express.urlencoded({ extended: false, limit: '200kb' }));
   app.use(sameOrigin);
+  // Test mode only: switch the signed-in test user. Refused on Azure by makeAuth.
+  if (env.AUTH_MODE === 'dev') {
+    app.post('/dev/as', (req, res) => {
+      const email = String(req.body.email || '').toLowerCase();
+      res.set('Set-Cookie', `dev_user=${encodeURIComponent(email)}; Path=/; SameSite=Strict; HttpOnly`);
+      res.redirect('/');
+    });
+  }
   app.use(makeAuth(db, env));
+  if (env.AUTH_MODE === 'dev') {
+    app.use((req, res, next) => {
+      res.locals.devUsers = [...db.prepare('SELECT email, name, role FROM staff WHERE active = 1 ORDER BY role, name').all(),
+        ...(env.ADMIN_EMAILS || '').split(',').filter(Boolean).map((e) => ({ email: e.trim(), name: 'Test Admin', role: 'admin' }))];
+      views.setDev(res.locals.devUsers);
+      next();
+    });
+  }
 
   // Minimum necessary: sessions created but never recorded or typed are removed after 7 days.
   const purge = () => {

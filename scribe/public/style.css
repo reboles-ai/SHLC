@@ -68,3 +68,4 @@ footer .tag{font:600 16px Lora,Georgia,serif;color:var(--green);margin:0 0 4px}
 .codes .code-list{max-height:none}.code{align-items:flex-start;border-bottom:1px solid var(--soft);padding:6px 0}
 .code span{line-height:1.35}.code.on{font-weight:600}
 .checks{list-style:none;padding:0;margin:8px 0}.checks li{margin:3px 0}.checks .ok{color:var(--green)}.checks .no{color:var(--stop);font-weight:600}
+.devbar{background:#fde68a;color:#2a2c33;text-align:center;padding:6px 8px;font-size:14px;margin:0}.devbar select,.devbar button{width:auto;display:inline-block;margin:2px 4px;padding:4px 8px;font-size:14px;min-height:0}

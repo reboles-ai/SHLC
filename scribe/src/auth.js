@@ -17,7 +17,8 @@ function makeAuth(db, env) {
   return function auth(req, res, next) {
     let email = '';
     if (mode === 'dev') {
-      email = (req.headers['x-dev-user'] || env.DEV_USER || '').toLowerCase();
+      const cookie = /(?:^|;\s*)dev_user=([^;]+)/.exec(req.headers.cookie || '');
+      email = (req.headers['x-dev-user'] || (cookie && decodeURIComponent(cookie[1])) || env.DEV_USER || '').toLowerCase();
     } else {
       email = String(req.headers['x-ms-client-principal-name'] || '').toLowerCase();
     }

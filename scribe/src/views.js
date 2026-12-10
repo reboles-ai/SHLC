@@ -5,6 +5,8 @@ const { checkNote, billingWarnings, noteHash, minutesBetween } = require('./chec
 
 let idle = { minutes: 15, logout: '/locked' };
 const setIdle = (v) => { idle = v; };
+let devUsers = null;
+const setDev = (v) => { devUsers = v; };
 const PART2 = '42 CFR part 2 prohibits unauthorized use or disclosure of these records.';
 
 const TZ = process.env.TZ || 'America/New_York';
@@ -22,6 +24,9 @@ function layout(title, user, body, notice) {
 <link rel="apple-touch-icon" href="/brand/icon-180.png"><link rel="icon" href="/brand/icon-192.png">
 <title>${esc(title)} - SHLC Scribe</title><link rel="stylesheet" href="/style.css"></head>
 <body${user ? ` data-idle="${idle.minutes}" data-logout="${esc(idle.logout)}"` : ''}>
+${devUsers && user ? `<form class="devbar" method="post" action="/dev/as"><b>TEST MODE</b> &middot; no real resident data &middot; Testing as
+<select name="email">${devUsers.map((d) => `<option value="${esc(d.email)}"${d.email === user.email ? ' selected' : ''}>${esc(d.name)} (${esc(d.role)})</option>`).join('')}</select>
+<button>Switch</button></form>` : ''}
 <header><img class="emblem" src="/brand/emblem.png" alt="" width="480" height="254">
 <img class="wordmark" src="/brand/wordmark.png" alt="Serenity Hills Life Center" width="720" height="219">
 <p class="app">Scribe${user ? ` <span>&middot; ${esc(user.name)}</span>` : ''}</p></header>${nav}
@@ -255,4 +260,4 @@ ${staff.map((s) => `<tr><td>${esc(s.name)}${s.credentials ? `, ${esc(s.credentia
 ${auditRows.map((a) => `<tr><td>${esc(when(a.at))}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td>${a.note_id ?? ''}</td><td>${esc(a.detail)}</td></tr>`).join('')}</table></div>`, notice);
 }
 
-module.exports = { setIdle, layout, message, home, newForm, record, noteView, review, hours, admin };
+module.exports = { setIdle, setDev, layout, message, home, newForm, record, noteView, review, hours, admin };

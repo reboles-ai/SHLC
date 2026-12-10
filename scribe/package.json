@@ -6,7 +6,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "AUTH_MODE=dev DEV_USER=admin@example.org ADMIN_EMAILS=admin@example.org TRANSCRIBE_PROVIDER=mock DRAFT_PROVIDER=mock node server.js",
+    "dev": "node dev.js",
     "test": "node --test test/*.test.js"
   },
   "engines": {
