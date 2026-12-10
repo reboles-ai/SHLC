@@ -25,7 +25,7 @@ The AI draft is placeholder text marked "[Test draft]", so you are testing the w
 |---|---|---|---|
 | ☐ | Peer Specialist | New session → type a full name in Resident ID | Refused: "Never a full name" |
 | ☐ | Peer Specialist | New session, untick consent | Refused until consent is ticked |
-| ☐ | Peer Specialist | New session (WV Medicaid residential, ASAM 3.5) → Start recording → talk 1 min → Stop | Draft appears with a risk flag box if you said "relapsed" or similar in typed notes |
+| ☐ | Peer Specialist | New session (WV Medicaid residential, ASAM 3.5) → Start recording → talk 1 min → Stop | Draft appears. Test mode always uses the same sample conversation, not your words |
 | ☐ | Peer Specialist | Try to sign right away | Blocked: checklist shows red items |
 | ☐ | Peer Specialist | Set end time, pick an ICD-10 code, replace every "[Test draft]" section, tick review → Sign | Signed; Billing shows "Billed under H2036U5HF residential per diem" |
 | ☐ | Peer Specialist | Open the signed note → Add an addendum | Note text locked; addendum shows below |
