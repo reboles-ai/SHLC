@@ -1,6 +1,14 @@
-# SHLC Peer Time & Mileage Tracker
+# SHLC Apps
 
-Peer work-hours and mileage tracking for Serenity Hills Life Center. This repo holds three versions:
+Internal apps for Serenity Hills Life Center.
+
+## Scribe (session notes)
+
+`scribe/` — record a session with consent, transcribe it, get an AI-drafted progress note (Peer, DAP, SOAP, BIRP, GIRP), edit and sign. Risk-flag alerts, supervisor review, addenda, full audit log. Setup and compliance gates: `docs/scribe-deployment.md`. Staff SOP: `docs/SOP-ai-scribe.md`. Run locally: `cd scribe && npm ci && npm run dev` (test mode, http://localhost:3001).
+
+## Peer Time & Mileage Tracker
+
+Peer work-hours and mileage tracking. This repo holds three versions:
 
 | Version | Where | Status |
 |---|---|---|

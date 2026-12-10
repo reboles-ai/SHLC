@@ -1,0 +1,20 @@
+{
+  "name": "shlc-scribe",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SHLC session scribe: record a session, transcribe it, draft a progress note for staff review",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "AUTH_MODE=dev DEV_USER=admin@example.org ADMIN_EMAILS=admin@example.org TRANSCRIBE_PROVIDER=mock DRAFT_PROVIDER=mock node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.19.0",
+    "better-sqlite3": "^11.10.0",
+    "express": "^4.22.3"
+  }
+}

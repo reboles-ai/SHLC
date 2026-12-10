@@ -1,0 +1,107 @@
+'use strict';
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createApp } = require('../server');
+const { scan } = require('../src/safety');
+const { formatAzure } = require('../src/transcribe');
+const { schemaFor } = require('../src/draft');
+
+test('keyword safety net catches risk statements', () => {
+  const f = scan("Speaker 2: I don't want to be here anymore. Speaker 1: Okay.\nSpeaker 2: I relapsed Friday.");
+  assert.deepEqual(f.map((x) => x.type), ['Suicide / self-harm', 'Overdose / use']);
+  assert.deepEqual(scan('We talked about the job fair.'), []);
+});
+test('Azure phrases become speaker lines', () => {
+  const out = formatAzure({ phrases: [{ speaker: 1, text: 'Hi.' }, { speaker: 1, text: 'How are you?' }, { speaker: 2, text: 'Good.' }] });
+  assert.equal(out, 'Speaker 1: Hi. How are you?\nSpeaker 2: Good.');
+});
+test('draft schema requires every template section', () => {
+  const s = schemaFor('soap');
+  assert.deepEqual(s.properties.sections.required, ['subjective', 'objective', 'assessment', 'plan']);
+  assert.equal(s.additionalProperties, false);
+});
+
+let server, base, dir;
+const as = (user) => async (url, body) => {
+  const res = await fetch(base + url, {
+    method: body ? 'POST' : 'GET', redirect: 'manual',
+    headers: { 'x-dev-user': user, ...(body ? { 'content-type': 'application/x-www-form-urlencoded', origin: base } : {}) },
+    body: body ? new URLSearchParams(body) : undefined,
+  });
+  return { status: res.status, text: await res.text(), res };
+};
+before(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scribe-'));
+  const app = createApp({ AUTH_MODE: 'dev', ADMIN_EMAILS: 'admin@x.org', DATA_DIR: dir, TRANSCRIBE_PROVIDER: 'mock', DRAFT_PROVIDER: 'mock' });
+  await new Promise((r) => { server = app.listen(0, r); });
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+test('full flow: consent, record, draft, sign, lock, review', async () => {
+  const admin = as('admin@x.org'), peer = as('jenna@x.org'), sup = as('sup@x.org'), other = as('erica@x.org');
+  const db = server._events.request.locals.db;
+  assert.equal((await peer('/')).status, 403, 'unknown accounts are refused');
+  await admin('/admin/staff', { email: 'sup@x.org', name: 'Sup', role: 'supervisor' });
+  await admin('/admin/staff', { email: 'jenna@x.org', name: 'Jenna Test', credentials: 'CPRS', role: 'staff' });
+  await admin('/admin/staff', { email: 'erica@x.org', name: 'Erica Test', role: 'staff' });
+  assert.equal((await peer('/review')).status, 403, 'staff cannot open review');
+
+  const form = { resident_ref: 'R-12', session_type: 'Peer support - individual', template: 'peer', session_date: '2026-12-09', consent: '1' };
+  assert.equal((await peer('/notes', { ...form, resident_ref: 'John Smith' })).status, 400, 'names are rejected');
+  assert.equal((await peer('/notes', { ...form, consent: '' })).status, 400, 'consent is required');
+  assert.equal((await peer('/notes', form)).status, 302);
+  const id = db.prepare('SELECT id FROM notes').get().id;
+
+  const upload = (user, bytes) => fetch(`${base}/notes/${id}/audio?seconds=1500`, {
+    method: 'POST', headers: { 'x-dev-user': user, origin: base, 'content-type': 'audio/webm' }, body: Buffer.alloc(bytes, 1) });
+  assert.equal((await upload('erica@x.org', 5000)).status, 404, 'another staff member cannot upload to my note');
+  assert.equal((await upload('jenna@x.org', 10)).status, 400, 'empty recordings are refused');
+  const up = await upload('jenna@x.org', 5000);
+  assert.deepEqual(await up.json(), { redirect: `/notes/${id}` });
+  let n = db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
+  assert.equal(n.status, 'draft'); assert.equal(n.duration_min, 25); assert.match(n.transcript, /sober 47 days/);
+  assert.equal(fs.readdirSync(dir).filter((f) => !f.startsWith('scribe.db')).length, 0, 'no audio file is written');
+
+  assert.equal((await other(`/notes/${id}`)).status, 404, 'staff cannot see other staff notes');
+  assert.match((await sup(`/notes/${id}`)).text, /Peer Support Note/, 'supervisors can see all notes');
+
+  await peer(`/notes/${id}/sign`, { attest: '1' });
+  assert.equal(db.prepare('SELECT status FROM notes WHERE id = ?').get(id).status, 'draft', 'test placeholders block signing');
+  const sections = { s_purpose: 'Recovery goals.', s_activities: 'Shared experience.', s_response: 'Engaged.', s_strengths_barriers: 'Sponsor support; no ride to court.', s_plan: 'Meet Thursday 2 PM.' };
+  assert.equal((await peer(`/notes/${id}/sign`, sections)).status, 400, 'attestation is required');
+  assert.equal(JSON.parse(db.prepare('SELECT sections FROM notes WHERE id = ?').get(id).sections).plan, 'Meet Thursday 2 PM.', 'edits are kept when attestation is missing');
+  await peer(`/notes/${id}/save`, sections);
+  await peer(`/notes/${id}/sign`, { ...sections, attest: '1' });
+  n = db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
+  assert.equal(n.status, 'signed'); assert.equal(n.transcript, null, 'transcript deleted on signing');
+
+  await peer(`/notes/${id}/save`, { ...sections, s_plan: 'changed' });
+  assert.equal(JSON.parse(db.prepare('SELECT sections FROM notes WHERE id = ?').get(id).sections).plan, 'Meet Thursday 2 PM.', 'signed notes are locked');
+  await peer(`/notes/${id}/addendum`, { text: 'Court date confirmed for the 18th.' });
+  assert.match((await peer(`/notes/${id}`)).text, /Court date confirmed/);
+  assert.match((await peer(`/notes/${id}`)).text, /Jenna Test, CPRS/);
+
+  assert.equal((await admin(`/notes/${id}/review`, {})).status, 302);
+  assert.ok(db.prepare('SELECT reviewed_at FROM notes WHERE id = ?').get(id).reviewed_at);
+  const actions = db.prepare('SELECT action FROM audit WHERE note_id = ? ORDER BY id').all(id).map((a) => a.action);
+  assert.deepEqual(actions.filter((a) => a !== 'viewed'), ['created', 'transcribed', 'drafted', 'edited', 'signed', 'addendum', 'reviewed']);
+
+  const cross = await fetch(`${base}/notes`, { method: 'POST', headers: { 'x-dev-user': 'jenna@x.org', origin: 'https://evil.example', 'content-type': 'application/x-www-form-urlencoded' }, body: 'a=1' });
+  assert.equal(cross.status, 403, 'cross-site posts are blocked');
+});
+
+test('typed notes path and keyword flags', async () => {
+  const peer = as('jenna@x.org');
+  const db = server._events.request.locals.db;
+  await peer('/notes', { resident_ref: 'AB', session_type: 'Case management', template: 'dap', session_date: '2026-12-09', consent: '1' });
+  const id = db.prepare('SELECT MAX(id) id FROM notes').get().id;
+  await peer(`/notes/${id}/text`, { transcript: 'Resident said she relapsed on Saturday and called her sponsor.' });
+  const n = db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
+  assert.equal(n.status, 'draft');
+  assert.equal(JSON.parse(n.risk_flags)[0].type, 'Overdose / use');
+  assert.match((await peer(`/notes/${id}`)).text, /Risk flags - act on these now/);
+});
