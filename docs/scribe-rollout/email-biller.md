@@ -1,6 +1,6 @@
 **Subject:** Need your confirmation: service codes and units for new note app
 
-Hi [Biller name],
+Hi Samantha,
 
 We are piloting a new documentation app (SHLC Scribe) that drafts progress notes and suggests a service code and units for each session. Before we go live, I need you to confirm or correct the billing setup below so every note matches what our payers require.
 
@@ -35,7 +35,7 @@ The attached workbook (Code List tab) has every diagnosis and service code in th
 **6. Supervision / co-signature**
 Do any services require a supervisor co-signature or a rendering vs. supervising provider on the claim (for example, peer services billed under a licensed supervisor)?
 
-Please send this back by [date] so we can finish setup before the pilot. Once you confirm, I'll have the app updated to match, and I'll ask you to review 10 signed pilot notes for claim readiness.
+Please send this back by Friday, December 18 so we can finish setup before the pilot. Once you confirm, I'll have the app updated to match, and I'll ask you to review 10 signed pilot notes for claim readiness.
 
 Thank you,
 Bobby Boles

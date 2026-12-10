@@ -3,7 +3,7 @@
 | File | Use | Send to |
 |---|---|---|
 | `consent-recording-DRAFT.md` | Recording consent form, with notes for counsel at the bottom | Counsel, then add to the admission packet |
-| `email-biller.md` | Request to confirm service codes, units and payer rules | Biller (attach the scorecard workbook) |
+| `email-biller.md` | Request to confirm service codes, units and payer rules | Samantha Groh, biller (attach the scorecard workbook) |
 | `email-m365-admin.md` | Azure setup steps | Microsoft 365 admin, after the Microsoft BAA is confirmed |
 | `SHLC Scribe Pilot Scorecard.xlsx` | Pilot note reviews, automatic go/no-go summary, and the code list for the biller | Pilot supervisor and biller |
 
