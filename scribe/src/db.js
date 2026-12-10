@@ -6,7 +6,7 @@ const Database = require('better-sqlite3');
 const NOTE_COLUMNS = {
   start_time: 'TEXT', end_time: 'TEXT', place: 'TEXT', plan_goal: 'TEXT',
   service_code: 'TEXT', units: 'INTEGER', dx_codes: 'TEXT', z_suggestions: 'TEXT', asam: 'TEXT',
-  content_hash: 'TEXT',
+  content_hash: 'TEXT', payer: 'TEXT', loc: 'TEXT',
 };
 
 function open(dataDir) {

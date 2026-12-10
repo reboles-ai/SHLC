@@ -79,15 +79,55 @@ const SERVICES = {
   NB: { name: 'Not billable (documentation only)', per15: false },
 };
 
-/** Picks psychotherapy codes by time, and returns 15-minute units (8-minute rule) or 1 per encounter. */
-function serviceFor(code, minutes) {
+/** Who pays for the service. Sets how units are counted and whether the code is billed at all. */
+const PAYERS = {
+  mcd_ras: 'WV Medicaid - residential (H2036 per diem)',
+  mcd: 'WV Medicaid - outpatient / community',
+  commercial: 'Commercial insurance / other payer',
+  none: 'Not billed (self-pay, grant or documentation only)',
+};
+const MEDICAID = ['mcd_ras', 'mcd'];
+
+/** WV Medicaid codes allowed to round (BMS Chapter 503.27): month's minutes / 15, rounded to the nearest whole unit. */
+const ROUND_OK = ['H0032', 'H0032AH', 'G9008', '90887', 'H2010', 'H2011', 'H2019HO', 'H2019'];
+
+/** ASAM residential level of care: weekly minimum clinically directed hours (BMS Chapter 504.18). */
+const LOC = {
+  3.1: { name: 'ASAM 3.1 - clinically managed low-intensity', code: 'H2036U1HF', minHours: 9, maxHours: 19 },
+  3.5: { name: 'ASAM 3.5 - clinically managed high-intensity', code: 'H2036U5HF', minHours: 20 },
+  3.7: { name: 'ASAM 3.7 - medically monitored intensive', code: 'H2036U7HF', minHours: 22 },
+};
+const PEER_CAP = 0.25; // Peer services may satisfy no more than 25% of the weekly minimum.
+
+/**
+ * Picks the psychotherapy code by time and counts units by payer.
+ * - WV Medicaid: whole 15-minute units only; no 8-minute rule. Rounding codes are totaled monthly, so units stay 0 here.
+ * - Medicaid residential: every session code is bundled into the H2036 per diem, so nothing is billed separately.
+ * - Commercial: 8-minute rule (confirm with each payer).
+ * Returns { code, units, basis } where basis explains the count.
+ */
+function serviceFor(code, minutes, payer = 'commercial') {
   let c = code;
   if (c === 'TIME') c = minutes >= 53 ? '90837' : minutes >= 38 ? '90834' : '90832';
   const s = SERVICES[c];
-  if (!s) return { code: c, units: 0 };
-  if (c === 'NB') return { code: c, units: 0 };
-  const units = s.per15 ? (minutes >= 8 ? Math.floor((minutes + 7) / 15) : 0) : (minutes >= 16 || !/^9083/.test(c) ? 1 : 0);
-  return { code: c, units };
+  if (!s || c === 'NB') return { code: c, units: 0, basis: 'none' };
+  if (payer === 'none') return { code: c, units: 0, basis: 'none' };
+  if (payer === 'mcd_ras') return { code: c, units: 0, basis: 'bundled' };
+  if (!s.per15) return { code: c, units: minutes >= 16 || !/^9083/.test(c) ? 1 : 0, basis: 'encounter' };
+  if (payer === 'mcd') {
+    if (ROUND_OK.includes(c)) return { code: c, units: 0, basis: 'monthly' };
+    return { code: c, units: Math.floor(Math.max(0, minutes) / 15), basis: 'whole' };
+  }
+  return { code: c, units: minutes >= 8 ? Math.floor((minutes + 7) / 15) : 0, basis: 'eight' };
 }
 
-module.exports = { ICD10, Z_CODES, F_CODES, SERVICES, serviceFor };
+const UNIT_BASIS = {
+  whole: 'WV Medicaid: whole 15-minute units only (Chapter 503.27)',
+  monthly: 'WV Medicaid rounding code: billing totals the month\'s minutes / 15, rounded',
+  bundled: 'Bundled in the H2036 residential per diem: not billed separately',
+  eight: '15-minute units by the 8-minute rule: confirm with the payer',
+  encounter: 'Billed per encounter',
+  none: 'Not billed',
+};
+
+module.exports = { ICD10, Z_CODES, F_CODES, SERVICES, PAYERS, MEDICAID, ROUND_OK, LOC, PEER_CAP, UNIT_BASIS, serviceFor };

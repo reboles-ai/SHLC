@@ -13,8 +13,8 @@ header img{display:block;margin:0 auto;height:auto}
 header .emblem{width:104px}header .wordmark{width:212px;margin-top:4px}
 header .app{margin:8px 0 0;font:600 15px "DM Sans",sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--green)}
 header .app span{letter-spacing:0;text-transform:none;font-weight:400;color:var(--muted)}
-nav{display:flex;justify-content:center;background:var(--green);overflow-x:auto}
-nav a{flex:1 1 0;max-width:140px;text-align:center;padding:12px 6px;color:#fff;text-decoration:none;font-weight:600;white-space:nowrap}
+nav{display:flex;flex-wrap:wrap;justify-content:center;background:var(--green)}
+nav a{flex:1 1 auto;max-width:160px;text-align:center;padding:12px 10px;color:#fff;text-decoration:none;font-weight:600;white-space:nowrap}
 nav a:active,nav a:focus-visible{background:var(--green-dark)}
 main{max-width:560px;margin:0 auto;padding:16px 16px 48px}
 h1,h2,h3{font-family:Lora,Georgia,serif;font-weight:600;color:var(--navy);text-align:center}

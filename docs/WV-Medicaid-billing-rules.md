@@ -54,13 +54,15 @@ Five factors, guided by ASAM and re-evaluated at each service plan update: diagn
 - H0038, 15-minute units, 12 units per day maximum, prior authorization required, WVCBAPP-certified staff
 - Group peer support is not covered in the PRSS-ED version
 
-## Required changes to SHLC Scribe
-| # | Change | Why |
+## Changes made in SHLC Scribe
+| # | Change | Status |
 |---|---|---|
-| 1 | Replace the 8-minute rule with whole units for Medicaid; round only listed codes | Overbilling risk |
-| 2 | Add payer setting per resident: WV Medicaid RAS / commercial / other | Bundled codes cannot go on Medicaid RAS claims |
-| 3 | For Medicaid RAS: show "Bundled in H2036 per diem" instead of a billable code; count clinical hours toward the weekly minimum, cap peer hours at 25% | Ch. 504.18 |
-| 4 | Add a "Weekly Service Plan Review Summary" note type | Required for continued stay |
-| 5 | Rebuild the medical necessity section around the five BMS factors | Ch. 504.2 |
-| 6 | Flag group peer support for Medicaid | Not covered |
-| 7 | Set record retention to at least 5 years | Ch. 504.23 |
+| 1 | WV Medicaid counts whole units only; only BMS rounding codes are left for monthly totaling | Done |
+| 2 | Payer chosen on every session: WV Medicaid residential, WV Medicaid outpatient, commercial, not billed | Done |
+| 3 | Medicaid residential shows "billed under H2036 per diem" instead of units; **Weekly hours** page counts clinical hours per resident against the ASAM minimum (3.1: 9–19, 3.5: 20, 3.7: 22) with peer hours capped at 25% of the minimum | Done |
+| 4 | "Weekly Service Plan Review Summary" note type; only supervisors/admins can write and sign it | Done |
+| 5 | Medical necessity section and AI instructions rebuilt around the five BMS factors; anti-boilerplate rule added | Done |
+| 6 | Group peer support blocks signing for WV Medicaid outpatient and shows a warning for residential | Done |
+| 7 | Retention: signed notes cannot be deleted; deployment guide sets backups to at least 5 years | Done |
+
+Open item: billing (Samantha Groh) to confirm SHLC's authorized ASAM level(s) and each commercial payer's unit rule.

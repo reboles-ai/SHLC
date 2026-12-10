@@ -27,11 +27,16 @@ test('draft schema requires every template section', () => {
   assert.equal(s.additionalProperties, false);
 });
 
-test('service units follow the 8-minute rule; psychotherapy code picked by time', () => {
-  assert.deepEqual(serviceFor('H0038', 25), { code: 'H0038', units: 2 });
-  assert.deepEqual(serviceFor('H0038', 7), { code: 'H0038', units: 0 });
-  assert.equal(serviceFor('TIME', 45).code, '90834');
-  assert.equal(serviceFor('TIME', 60).code, '90837');
+test('units follow the payer: WV Medicaid whole units, residential bundled, commercial 8-minute rule', () => {
+  assert.deepEqual(serviceFor('H0038', 22, 'mcd'), { code: 'H0038', units: 1, basis: 'whole' }, 'no 8-minute rule for WV Medicaid');
+  assert.equal(serviceFor('H0038', 14, 'mcd').units, 0);
+  assert.equal(serviceFor('H0004', 59, 'mcd').units, 3);
+  assert.deepEqual(serviceFor('H2011', 40, 'mcd'), { code: 'H2011', units: 0, basis: 'monthly' }, 'rounding codes are totaled monthly');
+  assert.deepEqual(serviceFor('H0038', 50, 'mcd_ras'), { code: 'H0038', units: 0, basis: 'bundled' });
+  assert.equal(serviceFor('H0038', 25, 'commercial').units, 2);
+  assert.equal(serviceFor('H0038', 7, 'commercial').units, 0);
+  assert.equal(serviceFor('TIME', 45, 'mcd').code, '90834');
+  assert.equal(serviceFor('TIME', 60, 'commercial').code, '90837');
 });
 
 let server, base, dir;
@@ -61,7 +66,7 @@ test('full flow: consent, record, draft, sign, lock, review', async () => {
   assert.equal((await peer('/review')).status, 403, 'staff cannot open review');
 
   const form = { resident_ref: 'R-12', session_type: 'Peer recovery support - individual', template: 'peer', session_date: '2026-12-09',
-    start_time: '14:00', place: '55', plan_goal: 'Goal 2: relapse prevention plan', consent: '1' };
+    start_time: '14:00', place: '55', plan_goal: 'Goal 2: relapse prevention plan', payer: 'mcd', consent: '1' };
   assert.equal((await peer('/notes', { ...form, resident_ref: 'John Smith' })).status, 400, 'names are rejected');
   assert.equal((await peer('/notes', { ...form, consent: '' })).status, 400, 'consent is required');
   assert.equal((await peer('/notes', form)).status, 302);
@@ -75,7 +80,7 @@ test('full flow: consent, record, draft, sign, lock, review', async () => {
   assert.deepEqual(await up.json(), { redirect: `/notes/${id}` });
   let n = db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
   assert.equal(n.status, 'draft'); assert.equal(n.duration_min, 25); assert.match(n.transcript, /sober 47 days/);
-  assert.deepEqual([n.end_time, n.service_code, n.units], ['14:25', 'H0038', 2]);
+  assert.deepEqual([n.end_time, n.service_code, n.units], ['14:25', 'H0038', 1], 'WV Medicaid: 25 minutes is 1 whole unit');
   assert.equal(JSON.parse(n.z_suggestions)[0].code, 'Z59.82');
   assert.equal(fs.readdirSync(dir).filter((f) => !f.startsWith('scribe.db')).length, 0, 'no audio file is written');
 
@@ -126,7 +131,7 @@ test('full flow: consent, record, draft, sign, lock, review', async () => {
 test('typed notes path and keyword flags', async () => {
   const peer = as('jenna@x.org');
   const db = server._events.request.locals.db;
-  await peer('/notes', { resident_ref: 'AB', session_type: 'Case management', template: 'dap', session_date: '2026-12-09', start_time: '09:00', place: '55', consent: '1' });
+  await peer('/notes', { resident_ref: 'AB', session_type: 'Case management', template: 'dap', session_date: '2026-12-09', start_time: '09:00', place: '55', payer: 'mcd_ras', loc: '3.5', consent: '1' });
   const id = db.prepare('SELECT MAX(id) id FROM notes').get().id;
   await peer(`/notes/${id}/text`, { transcript: 'Resident said she relapsed on Saturday and called her sponsor.' });
   const n = db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
@@ -141,4 +146,33 @@ test('abandoned sessions are purged after 7 days', () => {
     VALUES ('x', 'OLD', 'Case management', 'dap', '2026-01-01', 1, 'new', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`).run();
   const app2 = createApp({ AUTH_MODE: 'dev', DATA_DIR: dir });
   assert.equal(app2.locals.db.prepare("SELECT COUNT(*) n FROM notes WHERE resident_ref = 'OLD'").get().n, 0);
+});
+
+test('Medicaid residential: bundled billing, weekly hours with peer cap, supervisor-only weekly review', async () => {
+  const peer = as('jenna@x.org'), sup = as('sup@x.org');
+  const db = server._events.request.locals.db;
+  const base = { resident_ref: 'RAS-1', session_date: '2026-12-07', place: '55', plan_goal: 'Goal 1', payer: 'mcd_ras', loc: '3.5', consent: '1' };
+  assert.match((await peer('/notes', { ...base, session_type: 'Individual counseling', template: 'dap', start_time: '09:00', loc: '' })).text,
+    /residential level of care/, 'level of care required for Medicaid residential');
+  const r = await peer('/notes', { ...base, session_type: 'Weekly service plan review (team)', template: 'wsr', start_time: '09:00' });
+  assert.match(r.text, /Only a supervising clinician/, 'staff cannot write the weekly review');
+  assert.doesNotMatch((await peer('/notes/new')).text, /Weekly service plan review/);
+  assert.match((await sup('/notes/new')).text, /Weekly service plan review/);
+
+  // Insert signed sessions directly: 18 h counseling + 8 h peer in the week of Dec 7.
+  const ins = db.prepare(`INSERT INTO notes (author_email, resident_ref, session_type, template, session_date, duration_min, consent, status,
+    service_code, payer, loc, created_at, updated_at) VALUES ('jenna@x.org', 'RAS-1', ?, 'dap', ?, ?, 1, 'signed', ?, 'mcd_ras', '3.5', 'x', 'x')`);
+  for (let i = 0; i < 6; i++) ins.run('Individual counseling', '2026-12-08', 180, 'H0004');
+  for (let i = 0; i < 4; i++) ins.run('Peer recovery support - individual', '2026-12-09', 120, 'H0038');
+  ins.run('Individual counseling', '2026-12-14', 600, 'H0004'); // next week: not counted
+  assert.equal((await peer('/hours')).status, 403, 'staff cannot open weekly hours');
+  const h = (await sup('/hours?week=2026-12-10')).text;
+  assert.match(h, /2026-12-07 to 2026-12-13/);
+  assert.match(h, /<td>RAS-1<\/td><td>ASAM 3.5<\/td><td>18.0<\/td>\s*<td>8.0 \(5.0\)<\/td><td><b>23.0<\/b><\/td>/, 'peer hours capped at 25% of the 20-hour minimum');
+  assert.match(h, /Meets minimum/);
+
+  await peer('/notes', { ...base, resident_ref: 'G-1', session_type: 'Peer recovery support - group', template: 'peer', start_time: '10:00', payer: 'mcd' });
+  const g = db.prepare("SELECT * FROM notes WHERE resident_ref = 'G-1'").get();
+  await peer(`/notes/${g.id}/text`, { transcript: 'Group discussed triggers.' });
+  assert.match((await peer(`/notes/${g.id}`)).text, /Group peer support is not covered by WV Medicaid/);
 });

@@ -47,3 +47,6 @@ How the app meets the HIPAA Security Rule technical safeguards (45 CFR 164.312) 
 | Monthly audit log review | Compliance Officer |
 | Prompt removal of departing staff (Admin → Deactivate, and disable Microsoft account) | HR / Compliance Officer |
 | Annual review of the ICD-10 code list (new codes take effect each October 1) | Compliance Officer / billing |
+
+## Record retention
+Signed notes, addenda and the audit log cannot be deleted in the app. WV Medicaid requires at least 5 years (BMS Chapter 504.23); Azure backups must be kept for the same period.

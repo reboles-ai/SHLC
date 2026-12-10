@@ -23,7 +23,7 @@ Real resident sessions must not go through the app until every item is done.
 |---|---|---|
 | Audio | Phone memory → app server memory → Azure AI Speech | Never saved to disk by the app. Discarded after transcription |
 | Transcript | App database → Claude API (to draft) | Deleted from the app when the note is signed |
-| Signed note, addenda, audit log | App database | Per SHLC record retention policy |
+| Signed note, addenda, audit log | App database | At least 5 years (WV Medicaid, BMS Chapter 504.23). The app has no way to delete a signed note; keep backups for the same period |
 
 Names are never entered. Residents are identified by ID or initials only, and the AI is told to replace any names spoken aloud with roles.
 
@@ -56,7 +56,7 @@ Same as the trip tracker (`docs/app-deployment.md`), with these changes:
 | `AZURE_SPEECH_REGION` | e.g. `eastus` |
 | `ANTHROPIC_API_KEY` | Key from step 3 |
 
-Optional: `IDLE_MINUTES` (automatic logoff, default 15), `CLAUDE_MODEL` (default `claude-opus-5-5`), `MAX_SPEAKERS` (default 6), `KEEP_TRANSCRIPT=1` to keep transcripts after signing (not recommended).
+Optional: `RAS_LEVEL` (default residential level of care on new sessions: 3.1, 3.5 or 3.7), `IDLE_MINUTES` (automatic logoff, default 15), `CLAUDE_MODEL` (default `claude-opus-5-5`), `MAX_SPEAKERS` (default 6), `KEEP_TRANSCRIPT=1` to keep transcripts after signing (not recommended).
 
 ### 5. First sign-in
 1. Sign in as the compliance account → **Admin** → add supervisors and staff with their credentials (shown on the signature line).

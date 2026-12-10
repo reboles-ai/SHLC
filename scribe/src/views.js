@@ -1,7 +1,7 @@
 'use strict';
 const { TEMPLATES, SESSION_TYPES, PLACES, PLACE_LIST, ASAM } = require('./templates');
-const { ICD10, F_CODES, SERVICES } = require('./codes');
-const { checkNote, noteHash } = require('./checks');
+const { ICD10, F_CODES, SERVICES, PAYERS, LOC, UNIT_BASIS, serviceFor } = require('./codes');
+const { checkNote, billingWarnings, noteHash, minutesBetween } = require('./checks');
 
 let idle = { minutes: 15, logout: '/locked' };
 const setIdle = (v) => { idle = v; };
@@ -15,7 +15,7 @@ const json = (s, d) => { try { return JSON.parse(s) ?? d; } catch { return d; } 
 
 function layout(title, user, body, notice) {
   const nav = user ? `<nav><a href="/">My notes</a><a href="/notes/new">New session</a>
-    ${user.role !== 'staff' ? '<a href="/review">Review</a>' : ''}${user.role === 'admin' ? '<a href="/admin">Admin</a>' : ''}</nav>` : '';
+    ${user.role !== 'staff' ? '<a href="/review">Review</a><a href="/hours">Weekly hours</a>' : ''}${user.role === 'admin' ? '<a href="/admin">Admin</a>' : ''}</nav>` : '';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f9f8f6"><link rel="manifest" href="/manifest.webmanifest">
@@ -58,19 +58,29 @@ function dxPicker(selected = []) {
 <span><b>${c}</b> ${esc(ICD10[c])}</span></label>`).join('')}</div></fieldset>`;
 }
 
-function newForm(user, error, v = {}) {
+/** Payer and residential level of care. Level of care applies only to WV Medicaid residential. */
+function payerFields(v = {}, defaultLoc) {
+  const loc = v.loc || defaultLoc || '';
+  return `<label>Payer <small>Sets how units are counted. WV Medicaid residential services are bundled into the daily rate.</small>
+<select name="payer" required>${Object.entries(PAYERS).map(([k, l]) => `<option value="${k}"${k === (v.payer || 'mcd_ras') ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+<label>Residential level of care <small>WV Medicaid residential only. Sets the weekly clinical hours minimum.</small>
+<select name="loc"><option value="">Not residential</option>${Object.entries(LOC).map(([k, l]) => `<option value="${k}"${String(k) === String(loc) ? ' selected' : ''}>${esc(l.name)} (${l.minHours}+ hrs/week)</option>`).join('')}</select></label>`;
+}
+
+function newForm(user, error, v = {}, defaultLoc) {
   const today = new Date().toLocaleDateString('en-CA', { timeZone: TZ });
   const nowTime = new Date().toLocaleTimeString('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
   return layout('New session', user, `<h1>New session</h1>${error ? `<p class="error">${esc(error)}</p>` : ''}
 <form method="post" action="/notes">
   <label>Resident ID or initials <small>Never a full name.</small>
     <input name="resident_ref" maxlength="12" pattern="[A-Za-z0-9\\-]{1,12}" required autocomplete="off" value="${esc(v.resident_ref)}"></label>
-  <label>Session type<select name="session_type" id="stype" required>${Object.entries(SESSION_TYPES).map(([s, t]) =>
+  <label>Session type<select name="session_type" id="stype" required>${Object.entries(SESSION_TYPES).filter(([, t]) => user.role !== 'staff' || !TEMPLATES[t.template].supervisorOnly).map(([s, t]) =>
     `<option data-t="${t.template}"${s === v.session_type ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
-  <label>Note format<select name="template" id="tmpl">${Object.entries(TEMPLATES).map(([k, t]) =>
+  <label>Note format<select name="template" id="tmpl">${Object.entries(TEMPLATES).filter(([, t]) => user.role !== 'staff' || !t.supervisorOnly).map(([k, t]) =>
     `<option value="${k}"${k === v.template ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
   <div class="two"><label>Session date<input type="date" name="session_date" required value="${esc(v.session_date || today)}"></label>
   <label>Start time<input type="time" name="start_time" required value="${esc(v.start_time || nowTime)}"></label></div>
+  ${payerFields(v, defaultLoc)}
   <label>Place of service<select name="place" required>${PLACE_LIST.map(([k, l]) => `<option value="${k}"${k === v.place ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
   <label>Treatment / recovery plan goal for this session <small>Copy the goal from the plan. Payers need every note tied to a goal.</small>
     <input name="plan_goal" maxlength="300" value="${esc(v.plan_goal)}" placeholder="e.g. Goal 2: Develop relapse prevention plan with 3 coping skills"></label>
@@ -106,7 +116,8 @@ function record(user, n) {
 function checklist(n) {
   const items = checkNote(n);
   const done = items.every((i) => i.ok);
-  return `<div class="card ${done ? 'soft' : 'warn'}"><b>Payer documentation checklist</b>${done ? ' &middot; ready to sign' : ''}
+  const warn = billingWarnings(n);
+  return `${warn.map((w) => `<p class="flag">${esc(w)}</p>`).join('')}<div class="card ${done ? 'soft' : 'warn'}"><b>Payer documentation checklist</b>${done ? ' &middot; ready to sign' : ''}
 <ul class="checks">${items.map((i) => `<li class="${i.ok ? 'ok' : 'no'}">${i.ok ? '&#10003;' : '&#10007;'} ${esc(i.label)}</li>`).join('')}</ul>
 <small>Updates when you save.</small></div>`;
 }
@@ -115,8 +126,14 @@ function billingSummary(n) {
   const dx = json(n.dx_codes, []);
   const asam = json(n.asam, []);
   const svc = SERVICES[n.service_code];
+  const basis = serviceFor(n.service_code, n.duration_min || 0, n.payer || 'commercial').basis;
+  const level = LOC[n.loc];
+  const billing = basis === 'bundled'
+    ? `Billed under ${esc(level ? level.code : 'H2036')} residential per diem &middot; ${esc(n.duration_min ?? 0)} clinically directed minutes`
+    : `Units ${esc(n.units ?? 0)} &middot; ${esc(UNIT_BASIS[basis])}`;
   return `<h3>Service</h3><p>Date ${esc(n.session_date)} &middot; ${esc(n.start_time || '?')}-${esc(n.end_time || '?')} (${esc(n.duration_min ?? '?')} min)<br>
-${esc(PLACES[n.place] || '')}<br>Service code ${esc(n.service_code)}${svc ? ` - ${esc(svc.name)}` : ''} &middot; Units ${esc(n.units ?? 0)}</p>
+${esc(PLACES[n.place] || '')}<br>Payer ${esc(PAYERS[n.payer] || 'Not recorded')}${level ? ` &middot; ${esc(level.name)}` : ''}<br>
+Service code ${esc(n.service_code)}${svc ? ` - ${esc(svc.name)}` : ''}<br>${billing}</p>
 <h3>Diagnoses (ICD-10-CM)</h3><p>${dx.map((c) => `${esc(c)} ${esc(ICD10[c] || '')}`).join('<br>') || 'None'}</p>
 <h3>Treatment plan goal</h3><p>${esc(n.plan_goal || 'Not recorded')}</p>
 <h3>ASAM dimensions addressed</h3><p>${asam.map((d) => `${d}. ${esc(ASAM[d])}`).join('<br>') || 'None recorded'}</p>`;
@@ -157,7 +174,10 @@ ${missing.length ? `<div class="card warn"><b>AI could not find in the session</
 <label>End time<input type="time" name="end_time" value="${esc(n.end_time)}"></label></div>
 <label>Service code <small>Suggested from the session type. Confirm against the payer.</small><select name="service_code">${Object.entries(SERVICES).map(([c, sv]) =>
     `<option value="${c}"${c === n.service_code ? ' selected' : ''}>${c} - ${esc(sv.name)}</option>`).join('')}</select></label>
-<p class="muted">Units: <b>${esc(n.units ?? 0)}</b> (recalculated from the times when you save; 15-minute codes use the 8-minute rule)</p>
+${payerFields(n)}
+<p class="muted">${serviceFor(n.service_code, minutesBetween(n.start_time, n.end_time), n.payer || 'commercial').basis === 'bundled'
+    ? `Bundled in the residential per diem. Counts <b>${esc(Math.max(0, minutesBetween(n.start_time, n.end_time)))}</b> minutes toward weekly clinical hours`
+    : `Units: <b>${esc(n.units ?? 0)}</b> &middot; ${esc(UNIT_BASIS[serviceFor(n.service_code, minutesBetween(n.start_time, n.end_time), n.payer || 'commercial').basis])}`}. Recalculated when you save.</p>
 <label>Treatment / recovery plan goal<input name="plan_goal" maxlength="300" value="${esc(n.plan_goal)}"></label></fieldset>
 ${dxPicker(dx.filter((c) => !c.startsWith('Z')))}
 <fieldset><legend>Social factor codes (Z codes)</legend>
@@ -201,6 +221,25 @@ ${lateIds.size ? `<p class="flag">${lateIds.size} note(s) unsigned more than 24 
 ${notes.map((n) => noteRow(n, true)).join('') || '<p class="muted">Nothing here.</p>'}`);
 }
 
+const hrs = (h) => (Math.round(h * 10) / 10).toFixed(1);
+
+function hours(user, residents, monday, sunday) {
+  const prev = new Date(`${monday}T12:00:00Z`); prev.setUTCDate(prev.getUTCDate() - 7);
+  const next = new Date(`${monday}T12:00:00Z`); next.setUTCDate(next.getUTCDate() + 7);
+  const below = residents.filter((r) => r.meets === false).length;
+  return layout('Weekly hours', user, `<h1>Weekly clinical hours</h1>
+<p class="muted">WV Medicaid residential residents, week of ${esc(monday)} to ${esc(sunday)}. Signed notes only.
+Peer services count toward no more than 25% of the weekly minimum. AA/NA meetings never count.</p>
+<p class="tabs"><a href="/hours?week=${prev.toISOString().slice(0, 10)}">Previous week</a><a href="/hours">This week</a><a href="/hours?week=${next.toISOString().slice(0, 10)}">Next week</a></p>
+${below ? `<p class="flag">${below} resident(s) below the weekly minimum. Schedule services or document why in the weekly service plan review.</p>` : ''}
+<div class="scroll"><table><tr><th>Resident</th><th>Level</th><th>Clinical hrs</th><th>Peer hrs (counted)</th><th>Counted total</th><th>Minimum</th><th>Status</th></tr>
+${residents.map((r) => `<tr><td>${esc(r.resident)}</td><td>${esc(r.level ? `ASAM ${r.loc}` : 'Not set')}</td><td>${hrs(r.clinicalHours)}</td>
+<td>${hrs(r.peerHours)}${r.peerHours > r.peerCountable ? ` (${hrs(r.peerCountable)})` : ''}</td><td><b>${hrs(r.countable)}</b></td>
+<td>${r.min ?? '?'}${r.level && r.level.maxHours ? `-${r.level.maxHours}` : ''}</td>
+<td>${r.meets === null ? 'Set level of care' : r.meets ? (r.over ? 'Above 3.1 range: review level of care' : 'Meets minimum') : `<b class="risk-text">Below by ${hrs(r.min - r.countable)}</b>`}</td></tr>`).join('')
+  || '<tr><td colspan="7" class="muted">No signed WV Medicaid residential notes this week.</td></tr>'}</table></div>`);
+}
+
 function admin(user, staff, auditRows, notice) {
   return layout('Admin', user, `<h1>Admin</h1>
 <h2>Staff</h2><div class="scroll"><table><tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr>
@@ -216,4 +255,4 @@ ${staff.map((s) => `<tr><td>${esc(s.name)}${s.credentials ? `, ${esc(s.credentia
 ${auditRows.map((a) => `<tr><td>${esc(when(a.at))}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td>${a.note_id ?? ''}</td><td>${esc(a.detail)}</td></tr>`).join('')}</table></div>`, notice);
 }
 
-module.exports = { setIdle, layout, message, home, newForm, record, noteView, review, admin };
+module.exports = { setIdle, layout, message, home, newForm, record, noteView, review, hours, admin };

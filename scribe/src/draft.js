@@ -1,6 +1,6 @@
 'use strict';
 const { TEMPLATES } = require('./templates');
-const { ICD10, Z_CODES } = require('./codes');
+const { ICD10, Z_CODES, PAYERS, LOC } = require('./codes');
 
 /**
  * Drafts a note from a transcript. Production uses the Claude API; Anthropic must have a signed
@@ -20,11 +20,13 @@ Payer wording rules:
 - Tie the session to the treatment/recovery plan goal provided. Name the goal in the first section and refer back to it.
 - Describe interventions as skilled services with active verbs naming the technique: e.g. "Peer recovery specialist used shared lived experience to...", "Staff applied motivational interviewing (open questions, reflections) to explore ambivalence about...", "Provided psychoeducation on relapse triggers", "Assisted the resident to develop a written relapse prevention plan", "Linked the resident to...", "Modeled and rehearsed refusal skills".
 - Describe the resident's presentation and response in observable, measurable terms (affect, engagement, specific statements as short quotes, skills demonstrated). Rate progress toward the goal as progressing, stable, minimal progress or regressing, and say why.
-- Medical necessity: state the current functional impairments, symptoms and risks shown in the session (cravings, triggers, unstable housing, legal stress, lack of transportation, limited recovery supports) and why continued services at this level of care are needed to reduce relapse risk and reach the goal. Reference the ASAM dimensions they relate to.
+- Medical necessity: address the five WV Medicaid factors, each only as far as the session supports it: (1) diagnosis (as listed on the chart; never add one), (2) level of functioning, (3) clinical stability (cravings, withdrawal, mood, risk), (4) support system, (5) why this level of care is still needed and why a less intensive level is not yet appropriate. Name the specific impairments, symptoms and risks shown in the session (cravings, triggers, unstable housing, legal stress, lack of transportation, limited recovery supports) and reference the ASAM dimensions they relate to. Write "Not addressed in session" for any factor the session did not cover.
+- Write an individualized note. Medicaid rejects boilerplate such as "Provided coaching, modeling, and mentoring." Every intervention sentence must name the specific activity and topic from this session.
 - Plan: next session date/frequency if stated, specific tasks for the resident and for staff, referrals and linkages.
 - Avoid vague or non-clinical wording: "chatted", "hung out", "talked about life", "doing good", "seems fine", "client" (use "the resident").
 - Peer recovery support and recovery coaching notes stay within peer scope: no clinical assessment or diagnosis; describe support, modeling, linkage and lived-experience sharing.
 - Objective, professional, third person, past tense. Short factual sentences.
+- Weekly Service Plan Review Summary: this is the multidisciplinary team's weekly review, signed by the supervising clinician. Name team members and credentials only as stated in the transcript. Cover progress on each goal, new issues, plan updates, continued medical necessity and discharge planning. It must be specific to this resident and this week.
 
 Coding rules:
 - asam_dimensions: only dimensions the session content clearly addressed (1-6).
@@ -74,6 +76,7 @@ function userPrompt(note, transcript) {
 Note format: ${t.name}
 Sections: ${t.sections.map(([k, label]) => `${k} = ${label}`).join('; ')}
 Session date: ${note.session_date}${note.duration_min ? `, ${note.duration_min} minutes` : ''}
+Payer: ${PAYERS[note.payer] || 'Not recorded'}${LOC[note.loc] ? `; residential level of care ${LOC[note.loc].name}` : ''}
 Treatment/recovery plan goal: ${note.plan_goal || 'Not provided - list it in missing_info.'}
 Diagnoses on the chart: ${(note.dx || []).map((c) => `${c} ${ICD10[c]}`).join('; ') || 'Not provided'}
 Allowed Z codes: ${Z_CODES.map((c) => `${c} ${ICD10[c]}`).join('; ')}

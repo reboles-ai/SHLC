@@ -4,13 +4,14 @@
  * Note formats, worded for payer review. Every format ends with a medical-necessity section,
  * because "why does this person still need this service" is what auditors deny claims over.
  */
-const NECESSITY = ['necessity', 'Medical necessity / continued need for services'];
+// WV Medicaid medical necessity has five factors (BMS Chapter 504.2).
+const NECESSITY = ['necessity', 'Medical necessity: diagnosis, level of functioning, clinical stability, support system, level of care'];
 
 const TEMPLATES = {
   peer: {
     name: 'Peer Recovery Support Note',
     sections: [
-      ['goal', 'Recovery plan goal(s) addressed'],
+      ['goal', 'Recovery plan goal(s) addressed and how this service supports them'],
       ['interventions', 'Peer recovery support interventions provided'],
       ['response', "Resident's response and progress toward goal"],
       NECESSITY,
@@ -20,6 +21,18 @@ const TEMPLATES = {
   dap: { name: 'DAP', sections: [['data', 'Data'], ['assessment', 'Assessment and progress toward goals'], NECESSITY, ['plan', 'Plan']] },
   soap: { name: 'SOAP', sections: [['subjective', 'Subjective'], ['objective', 'Objective'], ['assessment', 'Assessment and progress toward goals'], NECESSITY, ['plan', 'Plan']] },
   birp: { name: 'BIRP', sections: [['behavior', 'Behavior / presenting problem'], ['intervention', 'Intervention'], ['response', 'Response and progress toward goals'], NECESSITY, ['plan', 'Plan']] },
+  wsr: {
+    name: 'Weekly Service Plan Review Summary',
+    supervisorOnly: true,
+    sections: [
+      ['team', 'Team members present (names and credentials) and case manager'],
+      ['progress', 'Progress toward each service plan goal this week'],
+      ['issues', 'New issues, needs or risks identified'],
+      ['updates', 'Service plan updates'],
+      NECESSITY,
+      ['discharge', 'Discharge planning'],
+    ],
+  },
   girp: { name: 'GIRP', sections: [['goals', 'Treatment plan goal(s) addressed'], ['intervention', 'Intervention'], ['response', 'Response and progress toward goals'], NECESSITY, ['plan', 'Plan']] },
 };
 
@@ -34,7 +47,11 @@ const SESSION_TYPES = {
   'Individual psychotherapy': { template: 'soap', code: 'TIME' },
   'Group counseling': { template: 'girp', code: 'H0005' },
   'Crisis intervention': { template: 'birp', code: 'H2011' },
+  'Weekly service plan review (team)': { template: 'wsr', code: 'NB' },
 };
+
+/** Peer services count toward no more than 25% of the weekly residential minimum. */
+const isPeer = (sessionType) => /^(Peer recovery support|Recovery coaching)/.test(sessionType || '');
 
 /** Place of service, in display order (residential first). Keys are prefixed so they keep this order. */
 const PLACE_LIST = [
@@ -56,4 +73,4 @@ const ASAM = {
   6: 'Recovery / living environment',
 };
 
-module.exports = { TEMPLATES, SESSION_TYPES, PLACES, PLACE_LIST, ASAM };
+module.exports = { TEMPLATES, SESSION_TYPES, PLACES, PLACE_LIST, ASAM, isPeer };

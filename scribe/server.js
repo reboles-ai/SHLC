@@ -3,8 +3,8 @@ const path = require('path');
 const express = require('express');
 const { open, audit } = require('./src/db');
 const { makeAuth, requireRole, sameOrigin } = require('./src/auth');
-const { TEMPLATES, SESSION_TYPES, PLACES, ASAM } = require('./src/templates');
-const { ICD10, F_CODES, SERVICES, serviceFor } = require('./src/codes');
+const { TEMPLATES, SESSION_TYPES, PLACES, ASAM, isPeer } = require('./src/templates');
+const { ICD10, F_CODES, SERVICES, PAYERS, LOC, PEER_CAP, serviceFor } = require('./src/codes');
 const { checkNote, noteHash, minutesBetween, parse } = require('./src/checks');
 const { transcribe } = require('./src/transcribe');
 const { draftNote } = require('./src/draft');
@@ -100,7 +100,7 @@ function createApp(env = process.env) {
     res.send(views.home(req.user, notes, flash(req)));
   });
 
-  app.get('/notes/new', (req, res) => res.send(views.newForm(req.user)));
+  app.get('/notes/new', (req, res) => res.send(views.newForm(req.user, '', {}, env.RAS_LEVEL)));
 
   app.post('/notes', (req, res) => {
     const b = req.body;
@@ -111,13 +111,16 @@ function createApp(env = process.env) {
           : !/^\d{4}-\d{2}-\d{2}$/.test(b.session_date || '') ? 'Enter the session date.'
             : !TIME_RE.test(b.start_time || '') ? 'Enter the start time.'
               : !(b.place in PLACES) ? 'Choose where the service took place.'
-                : b.consent !== '1' ? 'Confirm consent to record. If there is no consent, continue and type your notes instead.' : '';
-    if (err) return res.status(400).send(views.newForm(req.user, err, { ...b, dx }));
+                : !(b.payer in PAYERS) ? 'Choose the payer.'
+                  : b.payer === 'mcd_ras' && !(b.loc in LOC) ? 'Choose the residential level of care.'
+                    : TEMPLATES[b.template].supervisorOnly && req.user.role === 'staff' ? 'Only a supervising clinician can write the weekly service plan review summary.'
+                      : b.consent !== '1' ? 'Confirm consent to record. If there is no consent, continue and type your notes instead.' : '';
+    if (err) return res.status(400).send(views.newForm(req.user, err, { ...b, dx }, env.RAS_LEVEL));
     const code = SESSION_TYPES[b.session_type].code;
     const r = db.prepare(`INSERT INTO notes (author_email, resident_ref, session_type, template, session_date, start_time, place, plan_goal,
-      dx_codes, service_code, consent, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'new', ?, ?)`)
+      dx_codes, service_code, payer, loc, consent, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'new', ?, ?)`)
       .run(req.user.email, b.resident_ref.toUpperCase(), b.session_type, b.template, b.session_date, b.start_time, b.place,
-        String(b.plan_goal || '').trim().slice(0, 300), JSON.stringify(dx), code, now(), now());
+        String(b.plan_goal || '').trim().slice(0, 300), JSON.stringify(dx), code, b.payer, b.payer === 'mcd_ras' ? b.loc : null, now(), now());
     audit(db, req.user.email, 'created', r.lastInsertRowid, `consent confirmed; ${b.session_type}`);
     res.redirect(`/notes/${r.lastInsertRowid}/record`);
   });
@@ -137,7 +140,7 @@ function createApp(env = process.env) {
     if (!Buffer.isBuffer(req.body) || req.body.length < 1000) return res.status(400).json({ error: 'The recording was empty. Try again.' });
     const minutes = Math.round(Number(req.query.seconds || 0) / 60);
     if (minutes) {
-      const svc = serviceFor(n.service_code, minutes);
+      const svc = serviceFor(n.service_code, minutes, n.payer);
       db.prepare('UPDATE notes SET duration_min = ?, end_time = ?, service_code = ?, units = ? WHERE id = ?')
         .run(minutes, addMinutes(n.start_time, minutes), svc.code, svc.units, n.id);
     }
@@ -190,13 +193,15 @@ function createApp(env = process.env) {
     const start = TIME_RE.test(b.start_time || '') ? b.start_time : n.start_time;
     const end = TIME_RE.test(b.end_time || '') ? b.end_time : n.end_time;
     const code = b.service_code in SERVICES ? b.service_code : n.service_code;
-    const svc = serviceFor(code, minutesBetween(start, end));
+    const payer = b.payer in PAYERS ? b.payer : n.payer;
+    const loc = payer === 'mcd_ras' ? (b.loc in LOC ? b.loc : n.loc) : null;
+    const svc = serviceFor(code, minutesBetween(start, end), payer);
     const dx = [...list(b.dx).filter((c) => F_CODES.includes(c)), ...list(b.z).filter((c) => c in ICD10 && c.startsWith('Z'))];
     const asam = list(b.asam).map(Number).filter((d) => d in ASAM);
     db.prepare(`UPDATE notes SET sections = ?, start_time = ?, end_time = ?, duration_min = ?, service_code = ?, units = ?, dx_codes = ?, asam = ?,
-      plan_goal = ?, updated_at = ? WHERE id = ?`)
+      plan_goal = ?, payer = ?, loc = ?, updated_at = ? WHERE id = ?`)
       .run(JSON.stringify(sections), start, end, Math.max(0, minutesBetween(start, end)) || null, svc.code, svc.units,
-        JSON.stringify([...new Set(dx)]), JSON.stringify(asam), String(b.plan_goal ?? n.plan_goal ?? '').trim().slice(0, 300), now(), n.id);
+        JSON.stringify([...new Set(dx)]), JSON.stringify(asam), String(b.plan_goal ?? n.plan_goal ?? '').trim().slice(0, 300), payer, loc, now(), n.id);
     return getNote(n.id);
   }
 
@@ -264,6 +269,40 @@ function createApp(env = process.env) {
       audit(db, req.user.email, 'reviewed', n.id);
     }
     res.redirect('/review?f=unreviewed');
+  });
+
+  /**
+   * Weekly clinically directed hours for WV Medicaid residential residents (BMS Chapter 504.18).
+   * Counts signed, coded sessions. Peer hours count toward no more than 25% of the weekly minimum.
+   */
+  app.get('/hours', requireRole('supervisor', 'admin'), (req, res) => {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: process.env.TZ || 'America/New_York' });
+    const pick = /^\d{4}-\d{2}-\d{2}$/.test(req.query.week || '') ? req.query.week : today;
+    const d = new Date(`${pick}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+    const monday = d.toISOString().slice(0, 10);
+    d.setUTCDate(d.getUTCDate() + 6);
+    const sunday = d.toISOString().slice(0, 10);
+    const rows = db.prepare(`SELECT resident_ref, session_type, duration_min, loc, session_date FROM notes
+      WHERE status = 'signed' AND payer = 'mcd_ras' AND service_code != 'NB' AND session_date BETWEEN ? AND ? ORDER BY session_date`).all(monday, sunday);
+    const byRes = new Map();
+    for (const r of rows) {
+      const x = byRes.get(r.resident_ref) || { resident: r.resident_ref, loc: r.loc, clinical: 0, peer: 0, sessions: 0 };
+      if (isPeer(r.session_type)) x.peer += r.duration_min || 0; else x.clinical += r.duration_min || 0;
+      x.loc = r.loc || x.loc;
+      x.sessions += 1;
+      byRes.set(r.resident_ref, x);
+    }
+    const residents = [...byRes.values()].map((x) => {
+      const level = LOC[x.loc];
+      const min = level ? level.minHours : null;
+      const peerCountable = min ? Math.min(x.peer / 60, min * PEER_CAP) : x.peer / 60;
+      const countable = x.clinical / 60 + peerCountable;
+      return { ...x, level, min, peerHours: x.peer / 60, clinicalHours: x.clinical / 60, peerCountable, countable,
+        meets: min ? countable >= min : null, over: level && level.maxHours ? countable > level.maxHours : false };
+    }).sort((a, b) => a.resident.localeCompare(b.resident));
+    audit(db, req.user.email, 'viewed_hours', null, `week of ${monday}`);
+    res.send(views.hours(req.user, residents, monday, sunday));
   });
 
   app.get('/admin', requireRole('admin'), (req, res) => {
